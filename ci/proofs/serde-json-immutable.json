@@ -653,7 +653,7 @@
         ],
         "edition": "2021",
         "lib": "ui/src/lib.rs",
-        "lib_sha256": "2b17b7305f154a193b5625b71a12057e26b6f2398aab9ebbb672fb32c23aa071"
+        "lib_sha256": "ac1390bb26f95abbe700f867669de42a528d7a7e37bd63328130a1e5a0c8518a"
       }
     },
     "text_hashing": "sha256-utf8-bytes-crlf-to-lf-local-root-version-v1"
