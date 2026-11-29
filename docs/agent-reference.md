@@ -2347,7 +2347,11 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   gate off (DIAG-exempt, so an A/B does not also change which screen you boot to), and
   `/tmp/plxnative-nobudget` is its twin for the FRAME BUDGET (DIAG for the same reason):
   admission as it was before phase 11 — the poster quota of three per frame, no time ceiling and
-  no solo frame — so an A/B leg prices the admission rule rather than two builds. **The exclusion
+  no solo frame — so an A/B leg prices the admission rule rather than two builds.
+  `plxnative-home-one-poster` is a separate debug A/B candidate. It caps ordinary poster jobs at one
+  per presented frame during Home layout motion. Enable it with `--extra-trigger plxnative-home-one-poster`
+  and use the unarmed build as the baseline. The normal admission rules resume when layout settles.
+  **The exclusion
   is the bound video plane, not the player route** — pre-bind (the Resolving/Loading spinner) and
   post-unbind (the failure read-out, teardown) player frames are gated exactly like Home, which is
   why `PlayerScreen::clock_fingerprint` exists: every clock-driven player animator reports motion

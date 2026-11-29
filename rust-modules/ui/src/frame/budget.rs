@@ -159,6 +159,15 @@ impl Budget {
         self.solo = None;
     }
 
+    /// Restrict ordinary poster jobs for this prepare window. The next window
+    /// starts with the normal quota, and residency keeps its own rules.
+    pub fn limit_poster_jobs_for_motion(&mut self) {
+        debug_assert_eq!(self.window_admitted, 0);
+        if !self.relaxed {
+            self.poster_left = self.poster_left.min(1);
+        }
+    }
+
     fn left(&mut self, class: Class) -> &mut u8 {
         match class {
             Class::Poster => &mut self.poster_left,
@@ -337,6 +346,21 @@ mod tests {
         let s = b.take_frame_stats();
         assert_eq!((s.admitted, s.refused, s.solo), (4, 2, None));
         assert_eq!(b.take_frame_stats(), FrameStats::default(), "taking drains them");
+    }
+
+    #[test]
+    fn the_motion_quota_preserves_first_job_progress_and_residency() {
+        let mut b = Budget::new();
+        b.begin_frame(0);
+        b.limit_poster_jobs_for_motion();
+        assert!(b.take_in(false, Class::Poster, PREPARE_MAX_US));
+        assert!(!b.take_in(false, Class::Poster, PREPARE_MAX_US));
+        assert!(!b.take_in(false, Class::Residency, PREPARE_MAX_US));
+
+        b.begin_frame(16_667);
+        b.limit_poster_jobs_for_motion();
+        assert!(b.take_in(false, Class::Residency, 16_667));
+        assert!(!b.take_in(false, Class::Poster, 16_667));
     }
 
     /// Deliverable 2's property, and the defect it replaces. **The red was SIMULATED**: the

@@ -1136,6 +1136,10 @@ pub(crate) unsafe fn construct(
     // dev: /tmp/plxnative-nobudget — the frame budget's A/B CONTROL leg (spec §8.1). Read here
     // with the other boot triggers; applied to the one `Budget` below, once the tree exists.
     let nobudget = !controlled && crate::dev::scenarios::nobudget_armed();
+    let home_one_poster = !controlled && !nobudget && plx_base::devtrig::flag("home-one-poster");
+    if home_one_poster {
+        plx_base::eventlog::log("budget: one poster job while Home layout moves");
+    }
     if !controlled { crate::dev::scenarios::arm_profile_hwcnt(); }
     // dev: /tmp/plxnative-cpuprof — the render thread's OWN time per phase, every phase at
     // once, no glFinish. The one mode that can see a frame the frame-drop detector reports as
@@ -1673,6 +1677,7 @@ pub(crate) unsafe fn construct(
                 nav_osc,
                 nav_osc_rk,
                 nobudget,
+                home_one_poster,
             },
         },
     };
