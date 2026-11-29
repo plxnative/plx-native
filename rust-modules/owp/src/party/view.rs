@@ -1,6 +1,38 @@
-use crate::json::Json;
+use crate::json::{Json, Text};
 use crate::media::{self, Direction};
 use crate::timeline::{Phase, Timeline};
+
+const ROOM_FIELDS: [&str; 11] = ["rev", "code", "epoch", "phase", "positionMs", "atMs", "rate", "control", "locked", "waitingOn", "participants"];
+const PARTICIPANT_FIELDS: [&str; 8] = ["peerId", "name", "client", "host", "connected", "player", "match", "offsetMs"];
+const MATCH_FIELDS: [&str; 2] = ["state", "deltaMs"];
+
+fn only(value: &Json, names: &[&str], member: fn(&str, &Json) -> Json) -> Json {
+    Json::Object(names.iter().filter_map(|name| value.get(name).map(|kept| (Text::new(name), member(name, kept)))).collect())
+}
+
+fn as_is(_: &str, value: &Json) -> Json {
+    value.clone()
+}
+
+fn participant_member(name: &str, value: &Json) -> Json {
+    if let ("match", Json::Object(_)) = (name, value) {
+        only(value, &MATCH_FIELDS, as_is)
+    } else {
+        value.clone()
+    }
+}
+
+fn room_member(name: &str, value: &Json) -> Json {
+    if let ("participants", Json::Array(entries)) = (name, value) {
+        Json::Array(entries.iter().map(|entry| only(entry, &PARTICIPANT_FIELDS, participant_member)).collect())
+    } else {
+        value.clone()
+    }
+}
+
+pub fn snapshot(room: &Json) -> Json {
+    only(room, &ROOM_FIELDS, room_member)
+}
 
 pub fn int(value: &Json, name: &str) -> i64 {
     value.get(name).and_then(Json::as_int).unwrap_or(0)

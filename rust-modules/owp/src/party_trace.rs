@@ -1067,6 +1067,32 @@ fn the_role_comes_from_the_first_entry_with_the_own_peer_id() {
     assert!(driver.party.state().is_host && driver.party.state().can_control, "{:?}", driver.party.state());
 }
 
+fn keys(value: &Json) -> Vec<String> {
+    value.members().map(|members| members.iter().map(|(name, _)| name.value.clone()).collect()).unwrap_or_default()
+}
+
+#[test]
+fn a_published_room_holds_only_the_sdk_room_fields() {
+    let mut driver = driver_after(0, 2);
+    let conn = driver.conn_for(None).expect("member connection");
+    let media_before = driver.party.state().media.clone();
+    let odd = r#"{"peerId":"ben","name":"Ben","client":"Example/1.0","host":false,"connected":true,"player":"idle","match":{"state":"matched","deltaMs":5,"why":"size"},"offsetMs":0,"pet":"cat"}"#.to_owned();
+    let extra = r#","media":{"kind":"movie","title":"Heat","year":1995,"ids":{"imdb":"tt0113277"},"durationMs":10200000},"action":{"kind":"lock","by":"ben"},"weather":"rain""#;
+    let mut effects = Vec::new();
+    driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(2, &[entry_of("ann", true), odd], extra)) }, &mut effects);
+    let room_fields = ["rev", "code", "epoch", "phase", "positionMs", "atMs", "rate", "control", "locked", "waitingOn", "participants"];
+    let entry_fields = ["peerId", "name", "client", "host", "connected", "player", "match", "offsetMs"];
+    let state = driver.party.state();
+    assert_eq!(state.media, media_before, "a same-epoch media member is ignored");
+    let action_room = effects.iter().find_map(|effect| if let PartyEffect::Event(PartyEvent::Action { room, .. }) = effect { Some(room.clone()) } else { None }).expect("an Action");
+    for room in [state.room.clone().expect("a room"), action_room] {
+        assert_eq!(keys(&room), room_fields);
+        let Some(Json::Array(entries)) = room.get("participants") else { panic!("participants") };
+        assert!(entries.iter().all(|entry| keys(entry) == entry_fields), "{entries:?}");
+        assert_eq!(keys(field(&entries[1], "match")), ["state", "deltaMs"]);
+    }
+}
+
 #[test]
 fn every_party_trace_passes() {
     let cases = traces();

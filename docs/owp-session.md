@@ -39,6 +39,8 @@ attached. The reads ride on every input, so a step or a status always sees the p
 | `Draw` | Draw a random number and send `Drawn`. |
 
 `state()` is the published state after the last input, and `room_position_ms(now)` the room's position.
+`state().room` and an `Action`'s `room` hold only the room fields of SDK.md §16.6, with each participant and
+its match cut the same way: no `type`, `media`, `action` or unknown member.
 
 ## IDs and cancellation
 

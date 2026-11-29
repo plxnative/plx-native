@@ -1278,7 +1278,7 @@ impl Party {
                             seat.conn = conn;
                             seat.session = session;
                             let epoch = view::epoch(&answer.room);
-                            seat.room = answer.room.clone();
+                            seat.room = view::snapshot(&answer.room);
                             if epoch != seat.epoch {
                                 seat.epoch = epoch;
                                 seat.media = media;
@@ -1296,7 +1296,7 @@ impl Party {
                         }
                         Phase::Idle | Phase::Connecting(_) | Phase::InRoom(_) | Phase::Ended(_) | Phase::Closed(_) => {
                             seq.push(Work::NewEpoch);
-                            Seat { conn, session, room: answer.room.clone(), media, epoch: view::epoch(&answer.room), own: Own::None }
+                            Seat { conn, session, room: view::snapshot(&answer.room), media, epoch: view::epoch(&answer.room), own: Own::None }
                         }
                     };
                     self.phase = Phase::InRoom(seat);
@@ -1345,7 +1345,7 @@ impl Party {
                         let mut phase = std::mem::take(&mut self.phase);
                         let mut before = Json::Null;
                         if let Some(seat) = phase.seat_mut() {
-                            before = std::mem::replace(&mut seat.room, room);
+                            before = std::mem::replace(&mut seat.room, view::snapshot(&room));
                             if let Some(media) = checked {
                                 seat.epoch = view::epoch(&seat.room);
                                 seat.media = media.map_or(Media::None, Media::Theirs);
