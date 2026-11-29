@@ -26,8 +26,9 @@ const SOLO_LOG_GAP_US: u64 = 1_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Class {
-    /// One decoded poster's GL upload (a 250x375 poster is ≈375 KB). Quota 3 per frame; the clock
-    /// ([`PREPARE_MAX_US`]) usually admits two.
+    /// One decoded poster's GL upload (a 250x375 poster is ≈375 KB). The default quota is three
+    /// per frame, and the clock ([`PREPARE_MAX_US`]) usually admits two. A caller can lower the
+    /// quota with [`Budget::limit_poster_jobs_for_motion`].
     Poster,
     /// The GL upload + `warm_tex` pair for a LARGE decoded image — a 1280x720 backdrop (≈3.7 MB)
     /// or a hero logo (up to 1.44 MB; `app/adapters/poster.rs`'s request boxes). A SOLO class:
