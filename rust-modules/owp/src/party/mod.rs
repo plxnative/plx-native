@@ -11,7 +11,7 @@ pub use machine::Party;
 
 use crate::json::Json;
 use crate::matching::{Candidate, Walk};
-use crate::message::{Control, MatchReport, PlayerState};
+use crate::message::{Control, Incoming, MatchReport, PlayerState};
 use crate::relays::Relay;
 use crate::timeline::Timeline;
 use link::Hello;
@@ -27,6 +27,7 @@ pub const BACKOFF_FIRST_MS: i64 = 500;
 pub const BACKOFF_CEILING_MS: i64 = 8000;
 pub const FETCH_TIMEOUT_MS: i64 = 5000;
 pub const REFRESH_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+pub const MAX_RESUME_BUFFER: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Connection {
@@ -353,7 +354,7 @@ struct Answer {
     token: String,
     room: Json,
     media: Option<Json>,
-    buffered: Vec<String>,
+    buffered: Vec<Incoming>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

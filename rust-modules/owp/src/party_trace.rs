@@ -1093,6 +1093,66 @@ fn a_published_room_holds_only_the_sdk_room_fields() {
     }
 }
 
+fn ping_on(effects: &[PartyEffect], on: u64) -> Option<i64> {
+    effects.iter().find_map(|effect| match effect {
+        PartyEffect::Send { conn, text } if *conn == on && text.contains("\"ping\"") => field(&read(text).expect("ping").value, "id").as_int(),
+        _ => None,
+    })
+}
+
+fn sampling() -> (Driver, u64, i64, i64) {
+    let mut driver = driver_after(0, 2);
+    let member = driver.conn_for(None).expect("member connection");
+    let start = driver.now;
+    let mut effects = Vec::new();
+    driver.party.step(PartyInput::Net { at: at(start), conn: member, event: NetEvent::Closed(Some(1006)) }, &mut effects);
+    driver.party.step(PartyInput::Drawn { at: at(start), u: 0.0 }, &mut effects);
+    effects.clear();
+    while driver.party.next_wake_ms().is_some_and(|due| due <= start + 250) {
+        driver.party.step(PartyInput::Wake { at: at(start + 250) }, &mut effects);
+    }
+    let resume = opened(&effects);
+    effects.clear();
+    driver.party.step(PartyInput::Net { at: at(start + 260), conn: resume, event: NetEvent::Opened }, &mut effects);
+    let ping = ping_on(&effects, resume).expect("a ping at open");
+    let room = r#"{"rev":1,"code":"K7MQ2X","epoch":0,"phase":"idle","positionMs":0,"atMs":1000000,"rate":1,"control":"host","locked":false,"waitingOn":[],"participants":[{"peerId":"ann","name":"Ann","client":"Example/1.0","host":true,"connected":true,"player":"idle","match":null,"offsetMs":0}]}"#;
+    let joined = format!(r#"{{"type":"joined","code":"K7MQ2X","you":{{"peerId":"ann","token":"{}"}},"room":{room},"media":null,"serverTime":1000000}}"#, "a".repeat(43));
+    driver.party.step(PartyInput::Net { at: at(start + 270), conn: resume, event: NetEvent::Text(joined) }, &mut effects);
+    assert_eq!(driver.party.state().connection, crate::party::Connection::Reconnecting);
+    (driver, resume, start + 280, ping)
+}
+
+#[test]
+fn a_resume_waiting_for_its_first_sample_keeps_only_the_messages_it_replays() {
+    let (mut driver, resume, now, ping) = sampling();
+    let mut effects = Vec::new();
+    for _ in 0..300 {
+        driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(r#"{"type":"weather"}"#.to_owned()) }, &mut effects);
+    }
+    for rev in 2..258 {
+        driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(rev, &[entry_of("ann", true)], "")) }, &mut effects);
+    }
+    assert!(!effects.iter().any(|effect| matches!(effect, PartyEffect::Close { .. })), "{effects:?}");
+    let pong = format!(r#"{{"type":"pong","id":{ping},"serverTime":1000000}}"#);
+    driver.party.step(PartyInput::Net { at: at(now + 10), conn: resume, event: NetEvent::Text(pong) }, &mut effects);
+    let state = driver.party.state();
+    assert_eq!(state.connection, crate::party::Connection::Connected);
+    assert_eq!(state.room.as_ref().map(|room| field(room, "rev").as_int()), Some(Some(257)));
+}
+
+#[test]
+fn a_resume_buffer_past_its_bound_fails_the_attempt_and_closes_it() {
+    let (mut driver, resume, now, _) = sampling();
+    let mut effects = Vec::new();
+    for rev in 2..258 {
+        driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(rev, &[entry_of("ann", true)], "")) }, &mut effects);
+    }
+    effects.clear();
+    driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(258, &[entry_of("ann", true)], "")) }, &mut effects);
+    assert_eq!(effects, [PartyEffect::Close { conn: resume, code: 1000 }, PartyEffect::Draw]);
+    assert_eq!(driver.party.state().connection, crate::party::Connection::Reconnecting);
+}
+
 #[test]
 fn every_party_trace_passes() {
     let cases = traces();

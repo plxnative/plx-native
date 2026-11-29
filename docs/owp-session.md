@@ -55,6 +55,9 @@ its match cut the same way: no `type`, `media`, `action` or unknown member.
 - A connection that already sent `create`, `join` or `resume` outlives a cancel. A `joined` answer gets
   `leave` and a close, and an `error` answer only a close. Without an answer it closes at its 10 s answer
   timeout.
+- A resume answered with `joined` keeps the relay's `room`, `error` and `closed` messages until its first
+  clock sample, and replays them once it switches (SDK.md §14). It keeps at most `MAX_RESUME_BUFFER`, 256:
+  one more fails that attempt, which closes its connection and schedules the next one.
 
 ## Time
 

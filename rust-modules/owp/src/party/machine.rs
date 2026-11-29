@@ -7,7 +7,7 @@ use super::view;
 use super::{
     Answer, Attached, Attempt, AttemptStep, Binding, Choosing, EndReason, Fetch, Goal, Hold, Matching, Media, Moment, NetEvent, Outcome, Own, OwnFile, PartyEffect, PartyError, PartyEvent, PartyInput,
     PartyState, Phase, Pick, Reads, Refreshed, RelaySource, Relays, Request, Resume, ResumeStep, Search, Seat, Session, Status, StatusValues, BACKOFF_CEILING_MS, BACKOFF_FIRST_MS, FETCH_TIMEOUT_MS,
-    HEARTBEAT_MS, HELD_LOADING_MS, HOLD_MS, REFRESH_AFTER_MS, RESOLVE_TIMEOUT_MS, RESUME_FOR_MS, STATUS_SPACING_MS, TICK_MS,
+    HEARTBEAT_MS, HELD_LOADING_MS, HOLD_MS, MAX_RESUME_BUFFER, REFRESH_AFTER_MS, RESOLVE_TIMEOUT_MS, RESUME_FOR_MS, STATUS_SPACING_MS, TICK_MS,
 };
 use crate::code;
 use crate::json::{self, Json, Text};
@@ -53,14 +53,14 @@ enum Work {
     LinkFx { conn: u64, fx: Vec<LinkEffect> },
     Ponged { conn: u64 },
     Text { conn: u64, text: String },
-    Routed { conn: u64, text: String, received: Received },
+    Routed { conn: u64, received: Received },
     Lost { conn: u64, code: Option<u16> },
     Hello { conn: u64, hello: Hello },
     HelloRefused { conn: u64, error: PartyError },
     FailAttempt { error: PartyError },
     OpenJoin { url: String },
     Enter { conn: u64, answer: Answer, done: Option<(u64, Outcome)> },
-    EnterRest { conn: u64, before: Option<Json>, resend: Option<OwnFile>, buffered: Vec<String>, done: Option<(u64, Outcome)> },
+    EnterRest { conn: u64, before: Option<Json>, resend: Option<OwnFile>, buffered: Vec<Incoming>, done: Option<(u64, Outcome)> },
     Receive { message: Incoming },
     AcceptRest { before: Json, action: Option<(String, Option<String>)> },
     RelayError { error: PartyError },
@@ -983,10 +983,10 @@ impl Party {
                     }
                     Received::Message(Incoming::Pong { id: PingId::Text(_), .. }) | Received::Malformed("pong") => {}
                     received @ (Received::Message(Incoming::Joined { .. } | Incoming::Room { .. } | Incoming::Error { .. } | Incoming::Closed { .. }) | Received::Malformed(_) | Received::Ignored | Received::TooLarge) => {
-                        stack.push(Work::Routed { conn, text, received });
+                        stack.push(Work::Routed { conn, received });
                     }
                 },
-                Work::Routed { conn, text, received } => {
+                Work::Routed { conn, received } => {
                     let lingering = self.links.get(&conn).map(Link::state);
                     if let Some(LinkState::Lingering { hello, .. }) = lingering {
                         if answers(&received, hello.re()) {
@@ -1072,10 +1072,15 @@ impl Party {
                                 Received::Message(Incoming::Error { .. } | Incoming::Room { .. } | Incoming::Pong { .. } | Incoming::Closed { .. }) | Received::Malformed(_) | Received::Ignored | Received::TooLarge => {}
                             }
                         }
-                        Phase::Reconnecting(_, Resume { step: ResumeStep::Sampling { conn: sampling, .. }, .. }) if *sampling == conn => {
+                        Phase::Reconnecting(_, Resume { step: ResumeStep::Sampling { conn: sampling, answer }, .. }) if *sampling == conn => {
+                            let Received::Message(message @ (Incoming::Room { .. } | Incoming::Error { .. } | Incoming::Closed { .. })) = received else { continue };
+                            if answer.buffered.len() >= MAX_RESUME_BUFFER {
+                                stack.push(Work::ResumeFailed { conn, error: PartyError::new("unreachable", &format!("more than {MAX_RESUME_BUFFER} messages before the first clock sample")) });
+                                continue;
+                            }
                             let mut phase = std::mem::take(&mut self.phase);
                             if let Phase::Reconnecting(_, Resume { step: ResumeStep::Sampling { answer, .. }, .. }) = &mut phase {
-                                answer.buffered.push(text);
+                                answer.buffered.push(message);
                             }
                             self.phase = phase;
                         }
@@ -1319,7 +1324,7 @@ impl Party {
                         seq.push(Work::SendText { conn, text: wire(&Outgoing::SetMedia { media: file.media, position_ms: Some(file.position_ms) }) });
                     }
                     seq.push(Work::RelaysConnected);
-                    seq.extend(buffered.into_iter().map(|text| Work::Text { conn, text }));
+                    seq.extend(buffered.into_iter().map(|message| Work::Receive { message }));
                     seq.push(Work::Step);
                     if let Some((call, outcome)) = done {
                         seq.push(Work::Done { call, outcome });
