@@ -953,6 +953,37 @@ fn a_connection_given_up_before_it_opens_is_closed() {
     }
 }
 
+fn opened(effects: &[PartyEffect]) -> u64 {
+    effects.iter().find_map(|effect| if let PartyEffect::Open { conn, .. } = effect { Some(*conn) } else { None }).expect("an Open")
+}
+
+#[test]
+fn a_connection_closed_before_it_opens_fails_the_attempt_at_once() {
+    let mut party = one_relay();
+    let mut effects = Vec::new();
+    party.step(PartyInput::Call { at: at(0), call: 1, request: Request::Join { code: "K7MQ2X".to_owned(), create: false } }, &mut effects);
+    let conn = opened(&effects);
+    effects.clear();
+    party.step(PartyInput::Net { at: at(10), conn, event: NetEvent::Closed(None) }, &mut effects);
+    assert!(effects.iter().any(|effect| matches!(effect, PartyEffect::Done { call: 1, outcome: Outcome::Failed(error) } if error.code == "unreachable")), "{effects:?}");
+    assert_eq!(party.next_wake_ms(), None);
+
+    let mut driver = driver_after(0, 2);
+    let member = driver.conn_for(None).expect("member connection");
+    let start = driver.now;
+    effects.clear();
+    driver.party.step(PartyInput::Net { at: at(start), conn: member, event: NetEvent::Closed(Some(1006)) }, &mut effects);
+    driver.party.step(PartyInput::Drawn { at: at(start), u: 0.0 }, &mut effects);
+    effects.clear();
+    while driver.party.next_wake_ms().is_some_and(|due| due <= start + 250) {
+        driver.party.step(PartyInput::Wake { at: at(start + 250) }, &mut effects);
+    }
+    let resume = opened(&effects);
+    effects.clear();
+    driver.party.step(PartyInput::Net { at: at(start + 260), conn: resume, event: NetEvent::Closed(None) }, &mut effects);
+    assert_eq!(effects, [PartyEffect::Draw], "the next attempt is scheduled at once");
+}
+
 #[test]
 fn a_name_the_send_checks_refuse_fails_create_with_invalid_message() {
     let name = "x".repeat(33);

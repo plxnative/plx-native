@@ -18,7 +18,7 @@ attached. The reads ride on every input, so a step or a status always sees the p
 | Input | When the host sends it |
 |---|---|
 | `Call { call, request }` | An API call (SDK.md §16.2), with an ID the host picks. |
-| `Net { conn, event }` | `Opened`, `OpenFailed`, `Text` or `Closed(code)` on a connection the session opened. |
+| `Net { conn, event }` | `Opened`, `OpenFailed`, `Text` or `Closed(code)` on a connection the session opened. A `Closed` before `Opened` counts as `OpenFailed` (SDK.md §7.1). |
 | `Got { get, body }` | The list fetch answered, or failed (`None`). |
 | `CommandDone { cmd, threw }` | An adapter command finished or threw. |
 | `Resolved { search, answer }` | The resolver answered, or threw (`None`). |
@@ -78,8 +78,8 @@ waits for `Drawn`.
 - `party.json`, the 145 traces of OWP's conformance vectors, runs in `party_trace.rs`. It plays the relay, the
   network, the adapters, the resolver and the fetch in virtual time.
 - Tests of its own pin what the traces leave open: the order of deadlines due together, the ping schedule, a
-  timer past 2^31 ms, the fetch's 5 s, a computed position past 2^53, the time rules above, and the close of
-  a connection given up before it opens.
+  timer past 2^31 ms, the fetch's 5 s, a computed position past 2^53, the time rules above, the close of
+  a connection given up before it opens, and a connection that closes before it opens.
 - The fuzz target `owp_party` feeds calls and answers, some with dead IDs. It checks for no panic, one `Done`
   per call, every `Open` closed, one command per lane, no effect on a dead ID, and no deadline left once
   `close` has run and every open effect has its answer.

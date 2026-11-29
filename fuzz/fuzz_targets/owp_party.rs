@@ -221,7 +221,8 @@ impl Model {
                 }
             }
             5 => {
-                if let Some(conn) = self.live_conn(bytes, true) {
+                let opened = bytes.flag();
+                if let Some(conn) = self.live_conn(bytes, opened) {
                     if let Some(state) = self.conns.get_mut(&conn) {
                         state.gone = true;
                     }

@@ -402,7 +402,7 @@ impl Party {
                         }
                     }
                     NetEvent::Closed(code) => {
-                        if self.links.get(&conn).is_some_and(Link::is_open) {
+                        if self.links.get(&conn).is_some_and(|link| link.is_open() || link.state() == LinkState::Opening) {
                             if let Some(link) = self.links.get_mut(&conn) {
                                 link.step(LinkEvent::Lost, &mut Vec::new());
                             }
