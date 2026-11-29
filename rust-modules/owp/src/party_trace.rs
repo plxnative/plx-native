@@ -1045,6 +1045,28 @@ fn an_action_carries_the_actor_entry_and_the_accepted_snapshot() {
     assert!(matches!(by_gone.as_slice(), [PartyEvent::Action { by: None, by_peer_id: Some(peer), .. }] if peer == "zed"), "{by_gone:?}");
 }
 
+fn entry_of(peer: &str, host: bool) -> String {
+    format!(r#"{{"peerId":"{peer}","name":"{peer}","client":"Example/1.0","host":{host},"connected":true,"player":"idle","match":null,"offsetMs":0}}"#)
+}
+
+fn room_of(rev: i64, participants: &[String], extra: &str) -> String {
+    format!(
+        r#"{{"type":"room","rev":{rev},"code":"K7MQ2X","epoch":0,"phase":"idle","positionMs":0,"atMs":1000000,"rate":1,"control":"host","locked":false,"waitingOn":[],"participants":[{}]{extra}}}"#,
+        participants.join(",")
+    )
+}
+
+#[test]
+fn the_role_comes_from_the_first_entry_with_the_own_peer_id() {
+    let mut driver = driver_after(0, 2);
+    let conn = driver.conn_for(None).expect("member connection");
+    let mut effects = Vec::new();
+    driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(2, &[entry_of("ann", false), entry_of("ann", true)], "")) }, &mut effects);
+    assert!(!driver.party.state().is_host && !driver.party.state().can_control, "{:?}", driver.party.state());
+    driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(3, &[entry_of("ann", true), entry_of("ann", false), entry_of("ben", false)], "")) }, &mut effects);
+    assert!(driver.party.state().is_host && driver.party.state().can_control, "{:?}", driver.party.state());
+}
+
 #[test]
 fn every_party_trace_passes() {
     let cases = traces();

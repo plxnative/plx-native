@@ -52,7 +52,7 @@ pub fn has_peer(room: &Json, peer_id: &str) -> bool {
 }
 
 pub fn is_host(room: &Json, peer_id: &str) -> bool {
-    entries(room).iter().any(|entry| text(entry, "peerId").as_deref() == Some(peer_id) && matches!(entry.get("host"), Some(Json::Bool(true))))
+    entries(room).iter().find(|entry| text(entry, "peerId").as_deref() == Some(peer_id)).is_some_and(|entry| matches!(entry.get("host"), Some(Json::Bool(true))))
 }
 
 pub fn everyone_controls(room: &Json) -> bool {

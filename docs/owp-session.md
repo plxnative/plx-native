@@ -79,7 +79,8 @@ waits for `Drawn`.
   network, the adapters, the resolver and the fetch in virtual time.
 - Tests of its own pin what the traces leave open: the order of deadlines due together, the ping schedule, a
   timer past 2^31 ms, the fetch's 5 s, a computed position past 2^53, the time rules above, the close of
-  a connection given up before it opens, and a connection that closes before it opens.
+  a connection given up before it opens, a connection that closes before it opens, and the role taken from
+  the first entry with the own peer ID (SDK.md §8).
 - The fuzz target `owp_party` feeds calls and answers, some with dead IDs. It checks for no panic, one `Done`
   per call, every `Open` closed, one command per lane, no effect on a dead ID, and no deadline left once
   `close` has run and every open effect has its answer.
