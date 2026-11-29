@@ -9,6 +9,28 @@ A host builds it with `Party::checked`, which refuses a `name` or `client` that 
 `invalid_message`. `Party::new` skips those checks; a name the send checks refuse then fails `create` and
 `join` with `invalid_message`.
 
+## Relays
+
+`Relays` is the relay list and its refresh schedule (SDK.md §3). The host keeps one, built with
+`Relays::public()` or `Relays::at(base_url)`, and every party uses it: `Party::step(&relays, input, effects)`
+hands the party the list as it is at that step, so `create` and routing always see the last refresh, whoever
+asked for it. `list()` and `relay_for(code)` read it without waiting.
+
+| Input | When the host sends it |
+|---|---|
+| `Refresh { now_ms, call }` | `refresh()` (SDK.md §16.3), or a party's `Refresh`, with an ID the host picks. |
+| `RefreshIfDue { now_ms }` | A party's `RefreshIfDue`. |
+| `Got { now_ms, get, body }` | The list fetch answered, or failed (`None`). |
+| `Wake { now_ms }` | `Relays::next_wake_ms()` has come. |
+
+| Effect | What the host does |
+|---|---|
+| `Get { get, url }`, `AbortGet { get }` | Fetch the public relay list under SDK.md §3.4, and abandon it. |
+| `Done { call, valid }` | Complete refresh `call`: whether a valid list came back. |
+
+`Relays::at` never fetches: its `Refresh` is done at once with `valid` true. A background refresh starts only
+when the last success is a day old or there is none, and never while one runs.
+
 ## Inputs
 
 Every `PartyInput` carries `at: Moment`: the local monotonic time in ms, and the attached adapter's reads
@@ -19,7 +41,7 @@ attached. The reads ride on every input, so a step or a status always sees the p
 |---|---|
 | `Call { call, request }` | An API call (SDK.md §16.2), with an ID the host picks. |
 | `Net { conn, event }` | `Opened`, `OpenFailed`, `Text` or `Closed(code)` on a connection the session opened. A `Closed` before `Opened` counts as `OpenFailed` (SDK.md §7.1). |
-| `Got { get, body }` | The list fetch answered, or failed (`None`). |
+| `Refreshed { refresh }` | The `Refresh` the party asked for is done, valid or not. |
 | `CommandDone { cmd, threw }` | An adapter command finished or threw. |
 | `Resolved { search, answer }` | The resolver answered, or threw (`None`). |
 | `Probed { probe, duration_ms }` | A probe returned a duration, or nothing or a throw (`None`). |
@@ -31,7 +53,8 @@ attached. The reads ride on every input, so a step or a status always sees the p
 | Effect | What the host does |
 |---|---|
 | `Open { conn, url }`, `Send { conn, text }`, `Close { conn, code }` | Open, write to and close a WebSocket. |
-| `Get { get, url }`, `AbortGet { get }` | Fetch the public relay list under SDK.md §3.4, and abandon it. |
+| `Refresh { refresh }` | Send `Relays` a `Refresh`, and the party `Refreshed` when it is done (SDK.md §4.2). |
+| `RefreshIfDue` | Send `Relays` a `RefreshIfDue` (SDK.md §3.3, on `joined`). |
 | `Command { cmd, player, action }` | Call the adapter: play, pause, seek or set the rate. One per adapter at a time. |
 | `Resolve`, `CancelResolve`, `Probe`, `CancelProbe` | Run and cancel the resolver and a candidate's probe. |
 | `Done { call, outcome }` | Complete call `call`. |
@@ -46,10 +69,11 @@ its match cut the same way: no `type`, `media`, `action` or unknown member.
 
 - The host names the calls. Every call gets exactly one `Done`. `close` and `detachPlayer` complete once no
   released adapter has a command running or queued (SDK.md §11.2).
-- The session names connections, fetches, commands, searches and probes, from one counter: an ID is never
-  reused.
-- Every cancellation is an effect: `Close`, `AbortGet`, `CancelResolve` or `CancelProbe`. An input that names
-  an ID no longer live is ignored.
+- The session names connections, refreshes, commands, searches and probes, from one counter: an ID is never
+  reused. `Relays` names its fetches from a counter of its own.
+- Every cancellation is an effect: `Close`, `CancelResolve` or `CancelProbe`, and `AbortGet` from `Relays`. A
+  refresh is not cancelled, since other parties may wait on the same list. An input that names an ID no longer
+  live is ignored, a late `Refreshed` too.
 - The session closes every connection it gives up, also one still opening. One the host reported closed or
   failed gets no `Close`.
 - A connection that already sent `create`, `join` or `resume` outlives a cancel. A `joined` answer gets
@@ -61,7 +85,8 @@ its match cut the same way: no `type`, `media`, `action` or unknown member.
 
 ## Time
 
-- Deadlines are absolute local times, kept in the session. `next_wake_ms()` is the earliest.
+- Deadlines are absolute local times, kept in the session and in `Relays`. Each has its own
+  `next_wake_ms()`, the earliest of its deadlines.
 - A `Wake` fires the earliest deadline due at its `now_ms`, one per `Wake`. Deadlines due at the same time
   fire in the order they were set.
 - A host that is late calls `Wake` until `next_wake_ms()` is after now. Each of those calls fires a deadline,
@@ -71,7 +96,7 @@ its match cut the same way: no `type`, `media`, `action` or unknown member.
 - A deadline keeps its whole delay, also past 2147483647 ms. A host whose timers can't wait that long wakes
   early, and that `Wake` does nothing.
 - After `close` the host keeps sending `Wake` until `next_wake_ms()` is `None`. A connection that outlives the
-  cancel closes on one of those, and a list fetch in flight is abandoned.
+  cancel closes on one of those. A list fetch in flight is abandoned on a `Relays` `Wake`.
 
 ## Randomness
 
@@ -81,14 +106,16 @@ waits for `Drawn`.
 ## How it is checked
 
 - `party.json`, the 145 traces of OWP's conformance vectors, runs in `party_trace.rs`. It plays the relay, the
-  network, the adapters, the resolver and the fetch in virtual time.
+  network, the adapters, the resolver and the fetch in virtual time, with one `Relays` per trace.
 - Tests of its own pin what the traces leave open: the order of deadlines due together, the ping schedule, a
   timer past 2^31 ms, the fetch's 5 s, a computed position past 2^53, the time rules above, the close of
-  a connection given up before it opens, a connection that closes before it opens, and the role taken from
-  the first entry with the own peer ID (SDK.md §8).
-- The fuzz target `owp_party` feeds calls and answers, some with dead IDs. It checks for no panic, one `Done`
-  per call, every `Open` closed, one command per lane, no effect on a dead ID, and no deadline left once
-  `close` has run and every open effect has its answer.
+  a connection given up before it opens, a connection that closes before it opens, the role taken from
+  the first entry with the own peer ID (SDK.md §8), the published room's fields, the resume buffer and its
+  bound, a second party using the list another party refreshed, and the background refresh's schedule.
+- The fuzz target `owp_party` feeds calls and answers, some with dead IDs, to a party and its `Relays`. It
+  checks for no panic, one `Done` per call and per refresh, every `Open` closed, one command per lane, no
+  effect on a dead ID, and no deadline left in either once `close` has run and every open effect has its
+  answer.
 
 `Party` is registered in `ci/machines.ini`, with two child machines, `Link` (one connection) and `Lane` (one
-adapter's commands). `transition` does every write.
+adapter's commands). `Relays` is registered on its own. Each machine's `transition` does every write.

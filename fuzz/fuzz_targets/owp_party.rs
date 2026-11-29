@@ -2,7 +2,7 @@
 use libfuzzer_sys::fuzz_target;
 use plx_owp::matching::Candidate;
 use plx_owp::message::Control;
-use plx_owp::party::{relay_at, Moment, NetEvent, Party, PartyEffect, PartyInput, Reads, RelaySource, Request};
+use plx_owp::party::{Moment, NetEvent, Party, PartyEffect, PartyInput, Reads, Relays, RelaysEffect, RelaysInput, Request};
 use plxnative_fuzz as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,11 +41,17 @@ struct Conn {
 
 struct Model {
     party: Party,
+    relays: Relays,
     now: i64,
     next_call: u64,
     calls: BTreeMap<u64, u32>,
     conns: BTreeMap<u64, Conn>,
     gets: BTreeSet<u64>,
+    ended_gets: BTreeSet<u64>,
+    refreshes: BTreeSet<u64>,
+    refreshed: BTreeSet<u64>,
+    list_calls: BTreeMap<u64, u32>,
+    next_list_call: u64,
     running: BTreeMap<u64, u64>,
     resolves: BTreeSet<u64>,
     probes: BTreeSet<u64>,
@@ -61,6 +67,7 @@ const RES: [&str; 8] = ["create", "join", "resume", "setMedia", "pause", "seek",
 const REASONS: [&str; 4] = ["kicked", "expired", "ended", "maintenance"];
 const LIST: &str = r#"{"relays":[{"id":"a","name":"A","url":"wss://a.relay.test/v1/ws","prefixes":"23456789ABCDEFGHJK"},{"id":"b","name":"B","url":"wss://b.relay.test/v1/ws","prefixes":"MNPQRSTUVWXYZ"}]}"#;
 const HEAT: &str = r#"{"kind":"movie","title":"Heat","year":1995,"ids":{"imdb":"tt0113277"},"durationMs":10200000}"#;
+const FIRST_LIST_CALL: u64 = 1 << 40;
 
 fn room(bytes: &mut Bytes) -> String {
     let rev = bytes.pick(8) + 1;
@@ -101,9 +108,29 @@ impl Model {
 
     fn feed(&mut self, input: PartyInput) {
         let mut effects = Vec::new();
-        self.party.step(input, &mut effects);
+        self.party.step(&self.relays, input, &mut effects);
         for effect in effects {
             self.check(effect);
+        }
+    }
+
+    fn list(&mut self, input: RelaysInput) {
+        let mut effects = Vec::new();
+        self.relays.step(input, &mut effects);
+        for effect in effects {
+            match effect {
+                RelaysEffect::Get { get, .. } => assert!(self.gets.insert(get), "a reused GET ID"),
+                RelaysEffect::AbortGet { get } => assert!(self.gets.remove(&get), "an abort of a dead GET {get}"),
+                RelaysEffect::Done { call, .. } => {
+                    if self.refreshes.remove(&call) {
+                        self.refreshed.insert(call);
+                    } else {
+                        let count = self.list_calls.get_mut(&call).expect("a refresh done for a call never made");
+                        *count += 1;
+                        assert_eq!(*count, 1, "refresh {call} done twice");
+                    }
+                }
+            }
         }
     }
 
@@ -118,11 +145,11 @@ impl Model {
                 let state = self.conns.get_mut(&conn).filter(|conn| !conn.gone).expect("a close of a dead connection");
                 state.gone = true;
             }
-            PartyEffect::Get { get, .. } => assert!(self.gets.insert(get), "a reused GET ID"),
-            PartyEffect::AbortGet { get } => {
-                assert!(self.gets.remove(&get), "an abort of a dead GET {get}");
-                self.ended_ids.insert(get);
+            PartyEffect::Refresh { refresh } => {
+                assert!(!self.ended_ids.contains(&refresh) && self.refreshes.insert(refresh), "a reused refresh ID {refresh}");
+                self.list(RelaysInput::Refresh { now_ms: self.now, call: refresh });
             }
+            PartyEffect::RefreshIfDue => self.list(RelaysInput::RefreshIfDue { now_ms: self.now }),
             PartyEffect::Command { cmd, player, .. } => {
                 assert!(!self.running.contains_key(&player), "two commands in flight on lane {player}");
                 self.running.insert(player, cmd);
@@ -155,7 +182,7 @@ impl Model {
     }
 
     fn request(&mut self, bytes: &mut Bytes) -> Request {
-        match bytes.pick(24) {
+        match bytes.pick(23) {
             0 => Request::Create,
             1 => Request::Join { code: if bytes.flag() { "k7m-q2x".to_owned() } else { "N7MQ2X".to_owned() }, create: bytes.flag() },
             2 => Request::Leave,
@@ -188,7 +215,6 @@ impl Model {
                 Request::DetachPlayer { player }
             }
             21 => Request::PlayerChanged,
-            22 => Request::Refresh,
             _ => Request::Close,
         }
     }
@@ -199,7 +225,7 @@ impl Model {
     }
 
     fn act(&mut self, bytes: &mut Bytes) {
-        match bytes.pick(14) {
+        match bytes.pick(16) {
             0 | 1 => {
                 let request = self.request(bytes);
                 self.call(request);
@@ -233,9 +259,9 @@ impl Model {
             6 => {
                 if let Some(&get) = self.gets.iter().nth(bytes.pick(self.gets.len().max(1))) {
                     self.gets.remove(&get);
-                    self.ended_ids.insert(get);
+                    self.ended_gets.insert(get);
                     let body = [Some(LIST.to_owned()), Some("[]".to_owned()), None][bytes.pick(3)].clone();
-                    self.feed(PartyInput::Got { at: self.at(), get, body });
+                    self.list(RelaysInput::Got { now_ms: self.now, get, body });
                 }
             }
             7 => {
@@ -275,28 +301,56 @@ impl Model {
             }
             12 => {
                 let dead = self.ended_ids.iter().nth(bytes.pick(self.ended_ids.len().max(1))).copied().unwrap_or(9999);
-                let input = match bytes.pick(5) {
-                    0 => PartyInput::CommandDone { at: self.at(), cmd: dead, threw: false },
-                    1 => PartyInput::Resolved { at: self.at(), search: dead, answer: Some(Vec::new()) },
-                    2 => PartyInput::Probed { at: self.at(), probe: dead, duration_ms: Some(1) },
-                    3 => PartyInput::Got { at: self.at(), get: dead, body: Some(LIST.to_owned()) },
-                    _ => PartyInput::Net { at: self.at(), conn: dead, event: NetEvent::Opened },
-                };
-                self.feed(input);
+                match bytes.pick(6) {
+                    0 => self.feed(PartyInput::CommandDone { at: self.at(), cmd: dead, threw: false }),
+                    1 => self.feed(PartyInput::Resolved { at: self.at(), search: dead, answer: Some(Vec::new()) }),
+                    2 => self.feed(PartyInput::Probed { at: self.at(), probe: dead, duration_ms: Some(1) }),
+                    3 => {
+                        let get = self.ended_gets.iter().nth(bytes.pick(self.ended_gets.len().max(1))).copied().unwrap_or(9999);
+                        self.list(RelaysInput::Got { now_ms: self.now, get, body: Some(LIST.to_owned()) });
+                    }
+                    4 => self.feed(PartyInput::Refreshed { at: self.at(), refresh: dead }),
+                    _ => self.feed(PartyInput::Net { at: self.at(), conn: dead, event: NetEvent::Opened }),
+                }
             }
-            _ => {
+            13 => {
                 self.reads.paused = bytes.flag();
                 self.reads.buffering = bytes.flag();
                 self.reads.position_ms = bytes.int(311);
                 self.reads.first_frame_shown = bytes.pick(5) != 0;
             }
+            14 => {
+                if let Some(&refresh) = self.refreshed.iter().nth(bytes.pick(self.refreshed.len().max(1))) {
+                    self.refreshed.remove(&refresh);
+                    self.ended_ids.insert(refresh);
+                    self.feed(PartyInput::Refreshed { at: self.at(), refresh });
+                }
+            }
+            _ => {
+                let call = self.next_list_call;
+                self.next_list_call += 1;
+                self.list_calls.insert(call, 0);
+                self.list(RelaysInput::Refresh { now_ms: self.now, call });
+            }
+        }
+    }
+
+    fn next_due(&self) -> Option<i64> {
+        [self.party.next_wake_ms(), self.relays.next_wake_ms()].into_iter().flatten().min()
+    }
+
+    fn wake(&mut self) {
+        if self.relays.next_wake_ms().is_some_and(|due| due <= self.now) {
+            self.list(RelaysInput::Wake { now_ms: self.now });
+        } else {
+            self.feed(PartyInput::Wake { at: self.at() });
         }
     }
 
     fn wake_until_now(&mut self) {
         for _ in 0..10_000 {
-            match self.party.next_wake_ms() {
-                Some(due) if due <= self.now => self.feed(PartyInput::Wake { at: self.at() }),
+            match self.next_due() {
+                Some(due) if due <= self.now => self.wake(),
                 Some(_) | None => return,
             }
         }
@@ -315,7 +369,9 @@ impl Model {
                 }
                 self.feed(PartyInput::Net { at: self.at(), conn, event: NetEvent::OpenFailed });
             } else if let Some(get) = self.gets.pop_first() {
-                self.feed(PartyInput::Got { at: self.at(), get, body: None });
+                self.list(RelaysInput::Got { now_ms: self.now, get, body: None });
+            } else if let Some(refresh) = self.refreshed.pop_first() {
+                self.feed(PartyInput::Refreshed { at: self.at(), refresh });
             } else if let Some((player, cmd)) = self.running.pop_first() {
                 let _ = player;
                 self.feed(PartyInput::CommandDone { at: self.at(), cmd, threw: false });
@@ -323,15 +379,18 @@ impl Model {
                 self.feed(PartyInput::Resolved { at: self.at(), search, answer: None });
             } else if let Some(probe) = self.probes.pop_first() {
                 self.feed(PartyInput::Probed { at: self.at(), probe, duration_ms: None });
-            } else if let Some(due) = self.party.next_wake_ms() {
+            } else if let Some(due) = self.next_due() {
                 self.now = self.now.max(due);
-                self.feed(PartyInput::Wake { at: self.at() });
+                self.wake();
             } else {
                 break;
             }
         }
         assert_eq!(self.party.next_wake_ms(), None, "a deadline outlived close and drain");
+        assert_eq!(self.relays.next_wake_ms(), None, "a list fetch outlived its answer");
         assert!(self.calls.values().all(|count| *count == 1), "a call without its Done: {:?}", self.calls);
+        assert!(self.list_calls.values().all(|count| *count == 1), "a refresh without its Done: {:?}", self.list_calls);
+        assert!(self.refreshes.is_empty(), "a party refresh never answered: {:?}", self.refreshes);
         assert!(self.conns.values().all(|conn| conn.gone), "an Open that never reached Close");
     }
 }
@@ -351,14 +410,20 @@ fn candidate(bytes: &mut Bytes) -> Candidate {
 
 fuzz_target!(|data: &[u8]| {
     let mut bytes = Bytes { data, at: 0 };
-    let source = if bytes.flag() { RelaySource::Public } else { RelaySource::At(relay_at("http://relay.test").expect("relay")) };
+    let relays = if bytes.flag() { Relays::public() } else { Relays::at("http://relay.test").expect("relay") };
     let mut model = Model {
-        party: Party::new("Ann", "Example/1.0", bytes.flag(), source),
+        party: Party::new("Ann", "Example/1.0", bytes.flag()),
+        relays,
         now: 0,
         next_call: 1,
         calls: BTreeMap::new(),
         conns: BTreeMap::new(),
         gets: BTreeSet::new(),
+        ended_gets: BTreeSet::new(),
+        refreshes: BTreeSet::new(),
+        refreshed: BTreeSet::new(),
+        list_calls: BTreeMap::new(),
+        next_list_call: FIRST_LIST_CALL,
         running: BTreeMap::new(),
         resolves: BTreeSet::new(),
         probes: BTreeSet::new(),

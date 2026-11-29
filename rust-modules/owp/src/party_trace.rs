@@ -3,7 +3,7 @@ use crate::matching::Candidate;
 use crate::message::{Control, MatchState, PlayerState};
 use crate::party::deadlines::{Deadlines, Timer};
 use crate::party::link::{Link, LinkEffect, LinkEvent};
-use crate::party::{relay_at, Moment, NetEvent, Outcome, Party, PartyEffect, PartyEvent, PartyInput, PlayerAction, Reads, RelaySource, Request};
+use crate::party::{Moment, NetEvent, Outcome, Party, PartyEffect, PartyEvent, PartyInput, PlayerAction, Reads, Relays, RelaysEffect, RelaysInput, Request};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const TRACES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/vectors/party.json");
@@ -101,6 +101,7 @@ enum Ready {
     Open(u64),
     OpenFail(u64),
     Get(u64, Option<String>),
+    Refreshed(u64),
     Command(u64, u64, PlayerAction),
     Draw,
 }
@@ -115,8 +116,17 @@ struct Output {
     done: Vec<Json>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Caller {
+    Trace(u64),
+    Party(u64),
+}
+
 struct Driver {
     party: Party,
+    relays: Relays,
+    relay_calls: BTreeMap<u64, Caller>,
+    next_relay_call: u64,
     now: i64,
     relay_offset: i64,
     rtt_default: Option<i64>,
@@ -144,16 +154,19 @@ impl Driver {
         let name = text(setup, "name").unwrap_or_default();
         let client = text(setup, "client").unwrap_or_default();
         let resolver = matches!(setup.get("resolver"), Some(Json::Bool(true)));
-        let source = match text(setup, "base") {
-            Some(base) => RelaySource::At(relay_at(&base).expect("base")),
-            None => RelaySource::Public,
+        let relays = match text(setup, "base") {
+            Some(base) => Relays::at(&base).expect("base"),
+            None => Relays::public(),
         };
         let random = match field(setup, "random") {
             Json::Array(draws) => draws.iter().filter_map(Json::as_number).collect(),
             _ => VecDeque::new(),
         };
         Driver {
-            party: Party::new(&name, &client, resolver, source),
+            party: Party::new(&name, &client, resolver),
+            relays,
+            relay_calls: BTreeMap::new(),
+            next_relay_call: 1,
             now: field(setup, "startMs").as_int().unwrap_or(0),
             relay_offset: field(setup, "relayOffsetMs").as_int().unwrap_or(0),
             rtt_default: field(setup, "rttMs").as_int(),
@@ -199,9 +212,44 @@ impl Driver {
 
     fn feed(&mut self, input: PartyInput) {
         let mut effects = Vec::new();
-        self.party.step(input, &mut effects);
+        self.party.step(&self.relays, input, &mut effects);
         for effect in effects {
             self.effect(effect);
+        }
+    }
+
+    fn relay(&mut self, input: RelaysInput) {
+        let mut effects = Vec::new();
+        self.relays.step(input, &mut effects);
+        for effect in effects {
+            self.relay_effect(effect);
+        }
+    }
+
+    fn refresh_for(&mut self, caller: Caller) {
+        let call = self.next_relay_call;
+        self.next_relay_call += 1;
+        self.relay_calls.insert(call, caller);
+        self.relay(RelaysInput::Refresh { now_ms: self.now, call });
+    }
+
+    fn relay_effect(&mut self, effect: RelaysEffect) {
+        match effect {
+            RelaysEffect::Get { get, url } => {
+                self.out.net.push((url.clone(), object(vec![("get", string(&url))])));
+                match self.next_get.pop_front() {
+                    Some(Json::Str(how)) if how.value == "fail" => self.ready.push_back(Ready::Get(get, None)),
+                    Some(Json::Str(_)) => {}
+                    Some(doc) => self.ready.push_back(Ready::Get(get, Some(doc.compact()))),
+                    None => self.ready.push_back(Ready::Get(get, self.list.clone())),
+                }
+            }
+            RelaysEffect::AbortGet { get } => self.ready.retain(|ready| !matches!(ready, Ready::Get(g, _) if *g == get)),
+            RelaysEffect::Done { call, valid } => match self.relay_calls.remove(&call) {
+                Some(Caller::Trace(call)) => self.effect(PartyEffect::Done { call, outcome: Outcome::Answer(valid) }),
+                Some(Caller::Party(refresh)) => self.ready.push_front(Ready::Refreshed(refresh)),
+                None => self.faults.push(format!("a refresh done twice: {call}")),
+            },
         }
     }
 
@@ -247,16 +295,8 @@ impl Driver {
                 }
                 self.pongs.retain(|pong| pong.2 != conn);
             }
-            PartyEffect::Get { get, url } => {
-                self.out.net.push((url.clone(), object(vec![("get", string(&url))])));
-                match self.next_get.pop_front() {
-                    Some(Json::Str(how)) if how.value == "fail" => self.ready.push_back(Ready::Get(get, None)),
-                    Some(Json::Str(_)) => {}
-                    Some(doc) => self.ready.push_back(Ready::Get(get, Some(doc.compact()))),
-                    None => self.ready.push_back(Ready::Get(get, self.list.clone())),
-                }
-            }
-            PartyEffect::AbortGet { get } => self.ready.retain(|ready| !matches!(ready, Ready::Get(g, _) if *g == get)),
+            PartyEffect::Refresh { refresh } => self.refresh_for(Caller::Party(refresh)),
+            PartyEffect::RefreshIfDue => self.relay(RelaysInput::RefreshIfDue { now_ms: self.now }),
             PartyEffect::Command { cmd, player, action } => {
                 let name = self.adapter_name(player);
                 let mut entry = vec![("player", string(&name))];
@@ -350,7 +390,8 @@ impl Driver {
                         }
                         self.feed(PartyInput::Net { at: self.at(), conn, event: NetEvent::OpenFailed });
                     }
-                    Ready::Get(get, body) => self.feed(PartyInput::Got { at: self.at(), get, body }),
+                    Ready::Get(get, body) => self.relay(RelaysInput::Got { now_ms: self.now, get, body }),
+                    Ready::Refreshed(refresh) => self.feed(PartyInput::Refreshed { at: self.at(), refresh }),
                     Ready::Command(cmd, player, action) => {
                         let name = self.adapter_name(player);
                         let now = self.now;
@@ -367,6 +408,14 @@ impl Driver {
                     },
                 }
                 continue;
+            }
+            if let Some(due) = self.relays.next_wake_ms().filter(|due| *due <= self.now) {
+                let party_first = self.party.next_wake_ms().is_some_and(|core| core < due);
+                let pong_first = self.pongs.iter().any(|pong| pong.0 < due);
+                if !party_first && !pong_first {
+                    self.relay(RelaysInput::Wake { now_ms: self.now });
+                    continue;
+                }
             }
             let core = self.party.next_wake_order().filter(|(due, _)| *due <= self.now);
             let pong = self.pongs.iter().enumerate().filter(|(_, pong)| pong.0 <= self.now).min_by_key(|(_, pong)| (pong.0, pong.1)).map(|(at, pong)| (at, pong.0, pong.1));
@@ -389,8 +438,9 @@ impl Driver {
         let end = self.now + ms;
         loop {
             let core = self.party.next_wake_ms();
+            let list = self.relays.next_wake_ms();
             let pong = self.pongs.iter().map(|pong| pong.0).min();
-            let next = [core, pong].into_iter().flatten().min();
+            let next = [core, list, pong].into_iter().flatten().min();
             match next {
                 Some(next) if next <= end => {
                     self.now = self.now.max(next);
@@ -436,6 +486,10 @@ impl Driver {
             self.pending_calls.insert(id);
         }
         let name = text(step, "call").unwrap_or_default();
+        if name == "refresh" {
+            self.refresh_for(Caller::Trace(call));
+            return;
+        }
         let int = |member: &str| field(step, member).as_int().unwrap_or(0);
         let request = match name.as_str() {
             "create" => Request::Create,
@@ -477,7 +531,6 @@ impl Driver {
                 Request::DetachPlayer { player: id }
             }
             "playerChanged" => Request::PlayerChanged,
-            "refresh" => Request::Refresh,
             other => panic!("unknown call {other}"),
         };
         let _ = int;
@@ -787,7 +840,11 @@ fn at(now_ms: i64) -> Moment {
 }
 
 fn one_relay() -> Party {
-    Party::new("Ann", "Example/1.0", false, RelaySource::At(relay_at("http://relay.test").expect("relay")))
+    Party::new("Ann", "Example/1.0", false)
+}
+
+fn relays_at() -> Relays {
+    Relays::at("http://relay.test").expect("relay")
 }
 
 #[test]
@@ -838,21 +895,21 @@ fn a_link_pings_at_open_then_500_and_1000_then_every_5000_from_open() {
 
 #[test]
 fn a_list_fetch_is_abandoned_after_5000_ms_and_its_late_answer_ignored() {
-    let mut party = Party::new("Ann", "Example/1.0", false, RelaySource::Public);
+    let mut relays = Relays::public();
     let mut effects = Vec::new();
-    party.step(PartyInput::Call { at: at(0), call: 1, request: Request::Refresh }, &mut effects);
+    relays.step(RelaysInput::Refresh { now_ms: 0, call: 1 }, &mut effects);
     let get = match effects.as_slice() {
-        [PartyEffect::Get { get, .. }] => *get,
+        [RelaysEffect::Get { get, .. }] => *get,
         other => panic!("{other:?}"),
     };
-    assert_eq!(party.next_wake_ms(), Some(5000));
+    assert_eq!(relays.next_wake_ms(), Some(5000));
     effects.clear();
-    party.step(PartyInput::Wake { at: at(4999) }, &mut effects);
+    relays.step(RelaysInput::Wake { now_ms: 4999 }, &mut effects);
     assert!(effects.is_empty(), "{effects:?}");
-    party.step(PartyInput::Wake { at: at(5000) }, &mut effects);
-    assert_eq!(effects, [PartyEffect::AbortGet { get }, PartyEffect::Done { call: 1, outcome: Outcome::Answer(false) }]);
+    relays.step(RelaysInput::Wake { now_ms: 5000 }, &mut effects);
+    assert_eq!(effects, [RelaysEffect::AbortGet { get }, RelaysEffect::Done { call: 1, valid: false }]);
     effects.clear();
-    party.step(PartyInput::Got { at: at(5001), get, body: Some(crate::relays::EMBEDDED_PUBLIC_LIST.to_owned()) }, &mut effects);
+    relays.step(RelaysInput::Got { now_ms: 5001, get, body: Some(crate::relays::EMBEDDED_PUBLIC_LIST.to_owned()) }, &mut effects);
     assert!(effects.is_empty(), "{effects:?}");
 }
 
@@ -874,48 +931,48 @@ fn refused(effects: &[PartyEffect], call: u64) -> bool {
 
 #[test]
 fn an_offset_or_position_at_i64_min_is_refused_without_overflow() {
-    let mut party = one_relay();
+    let (mut party, relays) = (one_relay(), relays_at());
     let mut effects = Vec::new();
-    party.step(PartyInput::Call { at: at(0), call: 1, request: Request::SetOffset { offset_ms: i64::MIN } }, &mut effects);
+    party.step(&relays, PartyInput::Call { at: at(0), call: 1, request: Request::SetOffset { offset_ms: i64::MIN } }, &mut effects);
     assert!(refused(&effects, 1), "{effects:?}");
     let mut driver = driver_after(2, 7);
     effects.clear();
-    driver.party.step(PartyInput::Call { at: driver.at(), call: 900, request: Request::Seek { position_ms: i64::MIN } }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Call { at: driver.at(), call: 900, request: Request::Seek { position_ms: i64::MIN } }, &mut effects);
     assert!(refused(&effects, 900), "{effects:?}");
     let mut moment = driver.at();
     moment.player.as_mut().expect("reads").position_ms = i64::MIN;
     effects.clear();
-    driver.party.step(PartyInput::Call { at: moment, call: 901, request: Request::Pause }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Call { at: moment, call: 901, request: Request::Pause }, &mut effects);
     assert!(refused(&effects, 901), "{effects:?}");
 }
 
 #[test]
 fn a_wake_before_any_deadline_changes_nothing() {
-    let mut party = one_relay();
+    let (mut party, relays) = (one_relay(), relays_at());
     let mut effects = Vec::new();
-    party.step(PartyInput::Wake { at: at(0) }, &mut effects);
+    party.step(&relays, PartyInput::Wake { at: at(0) }, &mut effects);
     assert!(effects.is_empty());
     assert_eq!(party.next_wake_ms(), None);
-    party.step(PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
+    party.step(&relays, PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
     effects.clear();
-    party.step(PartyInput::Wake { at: at(9999) }, &mut effects);
+    party.step(&relays, PartyInput::Wake { at: at(9999) }, &mut effects);
     assert!(effects.is_empty(), "{effects:?}");
     assert_eq!(party.next_wake_ms(), Some(10_000));
 }
 
 #[test]
 fn each_wake_fires_one_due_deadline_so_a_late_host_wakes_until_none_is_due() {
-    let mut party = one_relay();
+    let (mut party, relays) = (one_relay(), relays_at());
     let mut effects = Vec::new();
-    party.step(PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
+    party.step(&relays, PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
     let conn = match effects.as_slice() {
         [PartyEffect::Open { conn, .. }] => *conn,
         other => panic!("{other:?}"),
     };
-    party.step(PartyInput::Net { at: at(0), conn, event: NetEvent::Opened }, &mut effects);
+    party.step(&relays, PartyInput::Net { at: at(0), conn, event: NetEvent::Opened }, &mut effects);
     let mut wakes = 0;
     while let Some(key) = party.next_wake_order().filter(|(due, _)| *due <= 20_000) {
-        party.step(PartyInput::Wake { at: at(20_000) }, &mut effects);
+        party.step(&relays, PartyInput::Wake { at: at(20_000) }, &mut effects);
         assert_ne!(party.next_wake_order(), Some(key), "a due Wake made no progress");
         wakes += 1;
         assert!(wakes < 100);
@@ -926,29 +983,29 @@ fn each_wake_fires_one_due_deadline_so_a_late_host_wakes_until_none_is_due() {
 
 #[test]
 fn a_now_earlier_than_the_last_input_counts_as_the_last() {
-    let mut party = one_relay();
+    let (mut party, relays) = (one_relay(), relays_at());
     let mut effects = Vec::new();
-    party.step(PartyInput::Call { at: at(1000), call: 1, request: Request::Create }, &mut effects);
+    party.step(&relays, PartyInput::Call { at: at(1000), call: 1, request: Request::Create }, &mut effects);
     let conn = match effects.as_slice() {
         [PartyEffect::Open { conn, .. }] => *conn,
         other => panic!("{other:?}"),
     };
-    party.step(PartyInput::Net { at: at(0), conn, event: NetEvent::Opened }, &mut effects);
+    party.step(&relays, PartyInput::Net { at: at(0), conn, event: NetEvent::Opened }, &mut effects);
     assert_eq!(party.next_wake_ms(), Some(1500));
 }
 
 #[test]
 fn a_connection_given_up_before_it_opens_is_closed() {
     for give_up in [PartyInput::Call { at: at(10), call: 2, request: Request::Leave }, PartyInput::Wake { at: at(10_000) }] {
-        let mut party = one_relay();
+        let (mut party, relays) = (one_relay(), relays_at());
         let mut effects = Vec::new();
-        party.step(PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
+        party.step(&relays, PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
         let conn = match effects.as_slice() {
             [PartyEffect::Open { conn, .. }] => *conn,
             other => panic!("{other:?}"),
         };
         effects.clear();
-        party.step(give_up, &mut effects);
+        party.step(&relays, give_up, &mut effects);
         assert!(effects.contains(&PartyEffect::Close { conn, code: 1000 }), "{effects:?}");
     }
 }
@@ -959,12 +1016,12 @@ fn opened(effects: &[PartyEffect]) -> u64 {
 
 #[test]
 fn a_connection_closed_before_it_opens_fails_the_attempt_at_once() {
-    let mut party = one_relay();
+    let (mut party, relays) = (one_relay(), relays_at());
     let mut effects = Vec::new();
-    party.step(PartyInput::Call { at: at(0), call: 1, request: Request::Join { code: "K7MQ2X".to_owned(), create: false } }, &mut effects);
+    party.step(&relays, PartyInput::Call { at: at(0), call: 1, request: Request::Join { code: "K7MQ2X".to_owned(), create: false } }, &mut effects);
     let conn = opened(&effects);
     effects.clear();
-    party.step(PartyInput::Net { at: at(10), conn, event: NetEvent::Closed(None) }, &mut effects);
+    party.step(&relays, PartyInput::Net { at: at(10), conn, event: NetEvent::Closed(None) }, &mut effects);
     assert!(effects.iter().any(|effect| matches!(effect, PartyEffect::Done { call: 1, outcome: Outcome::Failed(error) } if error.code == "unreachable")), "{effects:?}");
     assert_eq!(party.next_wake_ms(), None);
 
@@ -972,31 +1029,31 @@ fn a_connection_closed_before_it_opens_fails_the_attempt_at_once() {
     let member = driver.conn_for(None).expect("member connection");
     let start = driver.now;
     effects.clear();
-    driver.party.step(PartyInput::Net { at: at(start), conn: member, event: NetEvent::Closed(Some(1006)) }, &mut effects);
-    driver.party.step(PartyInput::Drawn { at: at(start), u: 0.0 }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(start), conn: member, event: NetEvent::Closed(Some(1006)) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Drawn { at: at(start), u: 0.0 }, &mut effects);
     effects.clear();
     while driver.party.next_wake_ms().is_some_and(|due| due <= start + 250) {
-        driver.party.step(PartyInput::Wake { at: at(start + 250) }, &mut effects);
+        driver.party.step(&driver.relays, PartyInput::Wake { at: at(start + 250) }, &mut effects);
     }
     let resume = opened(&effects);
     effects.clear();
-    driver.party.step(PartyInput::Net { at: at(start + 260), conn: resume, event: NetEvent::Closed(None) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(start + 260), conn: resume, event: NetEvent::Closed(None) }, &mut effects);
     assert_eq!(effects, [PartyEffect::Draw], "the next attempt is scheduled at once");
 }
 
 #[test]
 fn a_name_the_send_checks_refuse_fails_create_with_invalid_message() {
     let name = "x".repeat(33);
-    assert!(Party::checked(&name, "Example/1.0", false, RelaySource::Public).is_err());
-    let mut party = Party::new(&name, "Example/1.0", false, RelaySource::At(relay_at("http://relay.test").expect("relay")));
+    assert!(Party::checked(&name, "Example/1.0", false).is_err());
+    let (mut party, relays) = (Party::new(&name, "Example/1.0", false), relays_at());
     let mut effects = Vec::new();
-    party.step(PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
+    party.step(&relays, PartyInput::Call { at: at(0), call: 1, request: Request::Create }, &mut effects);
     let conn = match effects.as_slice() {
         [PartyEffect::Open { conn, .. }] => *conn,
         other => panic!("{other:?}"),
     };
     effects.clear();
-    party.step(PartyInput::Net { at: at(0), conn, event: NetEvent::Opened }, &mut effects);
+    party.step(&relays, PartyInput::Net { at: at(0), conn, event: NetEvent::Opened }, &mut effects);
     assert!(!effects.iter().any(|effect| matches!(effect, PartyEffect::Send { text, .. } if text.is_empty() || text.contains("\"create\""))), "{effects:?}");
     assert!(effects.iter().any(|effect| matches!(effect, PartyEffect::Done { call: 1, outcome: Outcome::Failed(error) } if error.code == "invalid_message")), "{effects:?}");
 }
@@ -1013,7 +1070,7 @@ fn participant_events_carry_the_entry_and_a_leave_the_last_known_one() {
     let ben = r#",{"peerId":"ben","name":"Ben","client":"Example/1.0","host":false,"connected":true,"player":"idle","match":null,"offsetMs":0}"#;
     let events = |driver: &mut Driver, message: String| {
         let mut effects = Vec::new();
-        driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(message) }, &mut effects);
+        driver.party.step(&driver.relays, PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(message) }, &mut effects);
         effects.into_iter().filter_map(|effect| if let PartyEffect::Event(event) = effect { Some(event) } else { None }).collect::<Vec<_>>()
     };
     let joined = events(&mut driver, room(2, ben));
@@ -1033,7 +1090,7 @@ fn an_action_carries_the_actor_entry_and_the_accepted_snapshot() {
     };
     let actions = |driver: &mut Driver, message: String| {
         let mut effects = Vec::new();
-        driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(message) }, &mut effects);
+        driver.party.step(&driver.relays, PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(message) }, &mut effects);
         effects.into_iter().filter_map(|effect| if let PartyEffect::Event(event @ PartyEvent::Action { .. }) = effect { Some(event) } else { None }).collect::<Vec<_>>()
     };
     let by_ben = actions(&mut driver, room(2, "ben"));
@@ -1061,9 +1118,9 @@ fn the_role_comes_from_the_first_entry_with_the_own_peer_id() {
     let mut driver = driver_after(0, 2);
     let conn = driver.conn_for(None).expect("member connection");
     let mut effects = Vec::new();
-    driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(2, &[entry_of("ann", false), entry_of("ann", true)], "")) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(2, &[entry_of("ann", false), entry_of("ann", true)], "")) }, &mut effects);
     assert!(!driver.party.state().is_host && !driver.party.state().can_control, "{:?}", driver.party.state());
-    driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(3, &[entry_of("ann", true), entry_of("ann", false), entry_of("ben", false)], "")) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(3, &[entry_of("ann", true), entry_of("ann", false), entry_of("ben", false)], "")) }, &mut effects);
     assert!(driver.party.state().is_host && driver.party.state().can_control, "{:?}", driver.party.state());
 }
 
@@ -1079,7 +1136,7 @@ fn a_published_room_holds_only_the_sdk_room_fields() {
     let odd = r#"{"peerId":"ben","name":"Ben","client":"Example/1.0","host":false,"connected":true,"player":"idle","match":{"state":"matched","deltaMs":5,"why":"size"},"offsetMs":0,"pet":"cat"}"#.to_owned();
     let extra = r#","media":{"kind":"movie","title":"Heat","year":1995,"ids":{"imdb":"tt0113277"},"durationMs":10200000},"action":{"kind":"lock","by":"ben"},"weather":"rain""#;
     let mut effects = Vec::new();
-    driver.party.step(PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(2, &[entry_of("ann", true), odd], extra)) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: driver.at(), conn, event: NetEvent::Text(room_of(2, &[entry_of("ann", true), odd], extra)) }, &mut effects);
     let room_fields = ["rev", "code", "epoch", "phase", "positionMs", "atMs", "rate", "control", "locked", "waitingOn", "participants"];
     let entry_fields = ["peerId", "name", "client", "host", "connected", "player", "match", "offsetMs"];
     let state = driver.party.state();
@@ -1105,19 +1162,19 @@ fn sampling() -> (Driver, u64, i64, i64) {
     let member = driver.conn_for(None).expect("member connection");
     let start = driver.now;
     let mut effects = Vec::new();
-    driver.party.step(PartyInput::Net { at: at(start), conn: member, event: NetEvent::Closed(Some(1006)) }, &mut effects);
-    driver.party.step(PartyInput::Drawn { at: at(start), u: 0.0 }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(start), conn: member, event: NetEvent::Closed(Some(1006)) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Drawn { at: at(start), u: 0.0 }, &mut effects);
     effects.clear();
     while driver.party.next_wake_ms().is_some_and(|due| due <= start + 250) {
-        driver.party.step(PartyInput::Wake { at: at(start + 250) }, &mut effects);
+        driver.party.step(&driver.relays, PartyInput::Wake { at: at(start + 250) }, &mut effects);
     }
     let resume = opened(&effects);
     effects.clear();
-    driver.party.step(PartyInput::Net { at: at(start + 260), conn: resume, event: NetEvent::Opened }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(start + 260), conn: resume, event: NetEvent::Opened }, &mut effects);
     let ping = ping_on(&effects, resume).expect("a ping at open");
     let room = r#"{"rev":1,"code":"K7MQ2X","epoch":0,"phase":"idle","positionMs":0,"atMs":1000000,"rate":1,"control":"host","locked":false,"waitingOn":[],"participants":[{"peerId":"ann","name":"Ann","client":"Example/1.0","host":true,"connected":true,"player":"idle","match":null,"offsetMs":0}]}"#;
     let joined = format!(r#"{{"type":"joined","code":"K7MQ2X","you":{{"peerId":"ann","token":"{}"}},"room":{room},"media":null,"serverTime":1000000}}"#, "a".repeat(43));
-    driver.party.step(PartyInput::Net { at: at(start + 270), conn: resume, event: NetEvent::Text(joined) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(start + 270), conn: resume, event: NetEvent::Text(joined) }, &mut effects);
     assert_eq!(driver.party.state().connection, crate::party::Connection::Reconnecting);
     (driver, resume, start + 280, ping)
 }
@@ -1127,14 +1184,14 @@ fn a_resume_waiting_for_its_first_sample_keeps_only_the_messages_it_replays() {
     let (mut driver, resume, now, ping) = sampling();
     let mut effects = Vec::new();
     for _ in 0..300 {
-        driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(r#"{"type":"weather"}"#.to_owned()) }, &mut effects);
+        driver.party.step(&driver.relays, PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(r#"{"type":"weather"}"#.to_owned()) }, &mut effects);
     }
     for rev in 2..258 {
-        driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(rev, &[entry_of("ann", true)], "")) }, &mut effects);
+        driver.party.step(&driver.relays, PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(rev, &[entry_of("ann", true)], "")) }, &mut effects);
     }
     assert!(!effects.iter().any(|effect| matches!(effect, PartyEffect::Close { .. })), "{effects:?}");
     let pong = format!(r#"{{"type":"pong","id":{ping},"serverTime":1000000}}"#);
-    driver.party.step(PartyInput::Net { at: at(now + 10), conn: resume, event: NetEvent::Text(pong) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(now + 10), conn: resume, event: NetEvent::Text(pong) }, &mut effects);
     let state = driver.party.state();
     assert_eq!(state.connection, crate::party::Connection::Connected);
     assert_eq!(state.room.as_ref().map(|room| field(room, "rev").as_int()), Some(Some(257)));
@@ -1145,12 +1202,69 @@ fn a_resume_buffer_past_its_bound_fails_the_attempt_and_closes_it() {
     let (mut driver, resume, now, _) = sampling();
     let mut effects = Vec::new();
     for rev in 2..258 {
-        driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(rev, &[entry_of("ann", true)], "")) }, &mut effects);
+        driver.party.step(&driver.relays, PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(rev, &[entry_of("ann", true)], "")) }, &mut effects);
     }
     effects.clear();
-    driver.party.step(PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(258, &[entry_of("ann", true)], "")) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(room_of(258, &[entry_of("ann", true)], "")) }, &mut effects);
     assert_eq!(effects, [PartyEffect::Close { conn: resume, code: 1000 }, PartyEffect::Draw]);
     assert_eq!(driver.party.state().connection, crate::party::Connection::Reconnecting);
+}
+
+fn open_urls(effects: &[PartyEffect]) -> Vec<String> {
+    effects.iter().filter_map(|effect| if let PartyEffect::Open { url, .. } = effect { Some(url.clone()) } else { None }).collect()
+}
+
+#[test]
+fn a_second_party_uses_the_list_another_party_refreshed() {
+    let moved = r#"{"relays":[{"id":"far","name":"Far","url":"wss://far.relay.test/v1/ws","prefixes":"23456789ABCDEFGHJKMNPQRSTUVWXYZ"}]}"#;
+    let mut relays = Relays::public();
+    let mut first = Party::new("Ann", "Example/1.0", false);
+    let mut second = Party::new("Ben", "Example/1.0", false);
+    let mut effects = Vec::new();
+    first.step(&relays, PartyInput::Call { at: at(0), call: 1, request: Request::Join { code: "Q7MQ2X".to_owned(), create: false } }, &mut effects);
+    let refresh = match effects.as_slice() {
+        [PartyEffect::Refresh { refresh }] => *refresh,
+        other => panic!("{other:?}"),
+    };
+    let mut list = Vec::new();
+    relays.step(RelaysInput::Refresh { now_ms: 0, call: 7 }, &mut list);
+    let get = match list.as_slice() {
+        [RelaysEffect::Get { get, .. }] => *get,
+        other => panic!("{other:?}"),
+    };
+    list.clear();
+    relays.step(RelaysInput::Got { now_ms: 10, get, body: Some(moved.to_owned()) }, &mut list);
+    assert_eq!(list, [RelaysEffect::Done { call: 7, valid: true }]);
+    effects.clear();
+    first.step(&relays, PartyInput::Refreshed { at: at(10), refresh }, &mut effects);
+    assert_eq!(open_urls(&effects), ["wss://far.relay.test/v1/ws"]);
+    effects.clear();
+    second.step(&relays, PartyInput::Call { at: at(20), call: 1, request: Request::Create }, &mut effects);
+    assert_eq!(open_urls(&effects), ["wss://far.relay.test/v1/ws"]);
+}
+
+#[test]
+fn a_background_refresh_waits_a_day_after_a_success_and_never_runs_twice() {
+    let mut relays = Relays::public();
+    let mut effects = Vec::new();
+    relays.step(RelaysInput::RefreshIfDue { now_ms: 0 }, &mut effects);
+    let get = match effects.as_slice() {
+        [RelaysEffect::Get { get, .. }] => *get,
+        other => panic!("{other:?}"),
+    };
+    effects.clear();
+    relays.step(RelaysInput::RefreshIfDue { now_ms: 1 }, &mut effects);
+    assert!(effects.is_empty(), "one is already running: {effects:?}");
+    relays.step(RelaysInput::Got { now_ms: 2, get, body: Some(crate::relays::EMBEDDED_PUBLIC_LIST.to_owned()) }, &mut effects);
+    relays.step(RelaysInput::RefreshIfDue { now_ms: 2 + crate::party::REFRESH_AFTER_MS - 1 }, &mut effects);
+    assert!(effects.is_empty(), "{effects:?}");
+    relays.step(RelaysInput::RefreshIfDue { now_ms: 2 + crate::party::REFRESH_AFTER_MS }, &mut effects);
+    assert!(matches!(effects.as_slice(), [RelaysEffect::Get { .. }]), "{effects:?}");
+    let mut own = relays_at();
+    effects.clear();
+    own.step(RelaysInput::RefreshIfDue { now_ms: 0 }, &mut effects);
+    own.step(RelaysInput::Refresh { now_ms: 0, call: 3 }, &mut effects);
+    assert_eq!(effects, [RelaysEffect::Done { call: 3, valid: true }], "a self-hosted relay never fetches");
 }
 
 #[test]

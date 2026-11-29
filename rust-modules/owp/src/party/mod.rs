@@ -4,15 +4,16 @@ pub(crate) mod deadlines;
 mod lane;
 pub(crate) mod link;
 mod machine;
+mod relays;
 mod view;
 
 pub use lane::PlayerAction;
 pub use machine::Party;
+pub use relays::{relay_at, RelaySource, Relays, RelaysEffect, RelaysInput};
 
 use crate::json::Json;
 use crate::matching::{Candidate, Walk};
 use crate::message::{Control, Incoming, MatchReport, PlayerState};
-use crate::relays::Relay;
 use crate::timeline::Timeline;
 use link::Hello;
 
@@ -128,7 +129,6 @@ pub enum Request {
     AttachPlayer { player: u64, reference: String, can_set_rate: bool },
     DetachPlayer { player: Option<u64> },
     PlayerChanged,
-    Refresh,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +143,7 @@ pub enum NetEvent {
 pub enum PartyInput {
     Call { at: Moment, call: u64, request: Request },
     Net { at: Moment, conn: u64, event: NetEvent },
-    Got { at: Moment, get: u64, body: Option<String> },
+    Refreshed { at: Moment, refresh: u64 },
     CommandDone { at: Moment, cmd: u64, threw: bool },
     Resolved { at: Moment, search: u64, answer: Option<Vec<Candidate>> },
     Probed { at: Moment, probe: u64, duration_ms: Option<i64> },
@@ -156,7 +156,7 @@ impl PartyInput {
         match self {
             PartyInput::Call { at, .. }
             | PartyInput::Net { at, .. }
-            | PartyInput::Got { at, .. }
+            | PartyInput::Refreshed { at, .. }
             | PartyInput::CommandDone { at, .. }
             | PartyInput::Resolved { at, .. }
             | PartyInput::Probed { at, .. }
@@ -190,8 +190,8 @@ pub enum PartyEffect {
     Open { conn: u64, url: String },
     Send { conn: u64, text: String },
     Close { conn: u64, code: u16 },
-    Get { get: u64, url: String },
-    AbortGet { get: u64 },
+    Refresh { refresh: u64 },
+    RefreshIfDue,
     Command { cmd: u64, player: u64, action: PlayerAction },
     Resolve { search: u64, media: Json },
     CancelResolve { search: u64 },
@@ -336,7 +336,7 @@ enum AttemptStep {
     Opening { conn: u64 },
     Racing { conns: Vec<u64>, failed: usize },
     Asking { conn: u64, hello: Hello },
-    Refreshing { get: u64, then: Refreshed },
+    Refreshing { refresh: u64, then: Refreshed },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -482,39 +482,3 @@ enum Hold {
     Held { re: &'static str },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fetch {
-    Call(u64),
-    Join,
-    Background,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Relays {
-    list: Vec<Relay>,
-    public: bool,
-    last_refresh_ms: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RelaySource {
-    Public,
-    At(Relay),
-}
-
-pub fn relay_at(base_url: &str) -> Result<Relay, PartyError> {
-    let base = base_url.trim_end_matches('/');
-    let (secure, rest) = match (base.strip_prefix("https://"), base.strip_prefix("http://")) {
-        (Some(rest), _) => (true, rest),
-        (None, Some(rest)) => (false, rest),
-        (None, None) => return Err(PartyError::new("invalid_message", "not an http(s) base URL")),
-    };
-    if rest.is_empty() || rest.starts_with(['/', '?', '#']) {
-        return Err(PartyError::new("invalid_message", "not an http(s) base URL"));
-    }
-    let url = format!("{}{rest}/v1/ws", if secure { "wss://" } else { "ws://" });
-    if !crate::relays::valid_url(&url, !secure) {
-        return Err(PartyError::new("invalid_message", "not a relay base URL"));
-    }
-    Ok(Relay { id: "custom".to_owned(), name: base.to_owned(), url, prefixes: crate::code::CODE_ALPHABET.to_owned() })
-}

@@ -3,11 +3,12 @@
 use super::deadlines::{self, Deadlines, Ids, Timer};
 use super::lane::{Job, JobKind, Lane, LaneEffect, LaneEvent, PlayerAction};
 use super::link::{Hello, Link, LinkEffect, LinkEvent, LinkState, CONNECT_TIMEOUT_MS};
+use super::relays::Relays;
 use super::view;
 use super::{
-    Answer, Attached, Attempt, AttemptStep, Binding, Choosing, EndReason, Fetch, Goal, Hold, Matching, Media, Moment, NetEvent, Outcome, Own, OwnFile, PartyEffect, PartyError, PartyEvent, PartyInput,
-    PartyState, Phase, Pick, Reads, Refreshed, RelaySource, Relays, Request, Resume, ResumeStep, Search, Seat, Session, Status, StatusValues, BACKOFF_CEILING_MS, BACKOFF_FIRST_MS, FETCH_TIMEOUT_MS,
-    HEARTBEAT_MS, HELD_LOADING_MS, HOLD_MS, MAX_RESUME_BUFFER, REFRESH_AFTER_MS, RESOLVE_TIMEOUT_MS, RESUME_FOR_MS, STATUS_SPACING_MS, TICK_MS,
+    Answer, Attached, Attempt, AttemptStep, Binding, Choosing, EndReason, Goal, Hold, Matching, Media, Moment, NetEvent, Outcome, Own, OwnFile, PartyEffect, PartyError, PartyEvent, PartyInput, PartyState,
+    Phase, Pick, Reads, Refreshed, Request, Resume, ResumeStep, Search, Seat, Session, Status, StatusValues, BACKOFF_CEILING_MS, BACKOFF_FIRST_MS, HEARTBEAT_MS, HELD_LOADING_MS, HOLD_MS,
+    MAX_RESUME_BUFFER, RESOLVE_TIMEOUT_MS, RESUME_FOR_MS, STATUS_SPACING_MS, TICK_MS,
 };
 use crate::code;
 use crate::json::{self, Json, Text};
@@ -15,7 +16,7 @@ use crate::matching::{self, Candidate, Outcome as WalkOutcome, ProbeRun, Progres
 use crate::media::{self, Direction};
 use crate::message::{decode, Incoming, MatchReport, MatchState, Outgoing, PingId, PlayerState, Received};
 use crate::reconcile::{self, Action, Player as StepPlayer, StepInput};
-use crate::relays;
+use crate::relays::Relay;
 use crate::room::{MAX_OFFSET_MS, MAX_RATE, MIN_RATE};
 use crate::text;
 use crate::timeline::Phase as RoomPhase;
@@ -26,13 +27,11 @@ pub struct Party {
     name: String,
     client: String,
     resolver: bool,
-    relays: Relays,
     now_ms: i64,
     reads: Option<Reads>,
     phase: Phase,
     links: BTreeMap<u64, Link>,
     lanes: BTreeMap<u64, Lane>,
-    fetches: BTreeMap<u64, Fetch>,
     attached: Attached,
     binding: Binding,
     player: PlayerState,
@@ -44,6 +43,11 @@ pub struct Party {
     deadlines: Deadlines,
     ids: Ids,
     view: PartyState,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Driven {
+    Input { input: PartyInput, relays: Vec<Relay> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,8 +108,7 @@ enum Work {
     MarkClosed,
     SendText { conn: u64, text: String },
     Done { call: u64, outcome: Outcome },
-    RelaysConnected,
-    Fetched { get: u64, ok: bool },
+    RefreshIfDue,
     ClearMatching,
     Emit { events: Vec<PartyEvent> },
     Chose { candidate: Candidate, report: Option<MatchReport> },
@@ -278,22 +281,16 @@ fn answers(received: &Received, re: &str) -> bool {
 }
 
 impl Party {
-    pub fn new(name: &str, client: &str, resolver: bool, source: RelaySource) -> Party {
-        let (list, public) = match source {
-            RelaySource::Public => (relays::embedded_public_list().unwrap_or_default(), true),
-            RelaySource::At(relay) => (vec![relay], false),
-        };
+    pub fn new(name: &str, client: &str, resolver: bool) -> Party {
         Party {
             name: name.to_owned(),
             client: client.to_owned(),
             resolver,
-            relays: Relays { list, public, last_refresh_ms: None },
             now_ms: i64::MIN,
             reads: None,
             phase: Phase::Idle,
             links: BTreeMap::new(),
             lanes: BTreeMap::new(),
-            fetches: BTreeMap::new(),
             attached: Attached::None,
             binding: Binding::Unbound,
             player: PlayerState::Idle,
@@ -308,18 +305,18 @@ impl Party {
         }
     }
 
-    pub fn checked(name: &str, client: &str, resolver: bool, source: RelaySource) -> Result<Party, PartyError> {
+    pub fn checked(name: &str, client: &str, resolver: bool) -> Result<Party, PartyError> {
         if !text::valid_name(&Json::Str(Text::new(name))) {
             return Err(PartyError::new("invalid_message", "name"));
         }
         if !text::valid_client(&Json::Str(Text::new(client))) {
             return Err(PartyError::new("invalid_message", "client"));
         }
-        Ok(Party::new(name, client, resolver, source))
+        Ok(Party::new(name, client, resolver))
     }
 
-    pub fn step(&mut self, input: PartyInput, effects: &mut Vec<PartyEffect>) {
-        self.transition(input, effects);
+    pub fn step(&mut self, relays: &Relays, input: PartyInput, effects: &mut Vec<PartyEffect>) {
+        self.transition(Driven::Input { input, relays: relays.list().to_vec() }, effects);
     }
 
     pub fn next_wake_ms(&self) -> Option<i64> {
@@ -339,7 +336,8 @@ impl Party {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn transition(&mut self, input: PartyInput, effects: &mut Vec<PartyEffect>) {
+    fn transition(&mut self, event: Driven, effects: &mut Vec<PartyEffect>) {
+        let Driven::Input { input, relays } = event;
         let moment = input.moment();
         self.now_ms = self.now_ms.max(moment.now_ms);
         self.reads = moment.player.as_ref().cloned();
@@ -411,16 +409,26 @@ impl Party {
                         }
                     }
                 },
-                Work::Input(PartyInput::Got { get, body, .. }) => {
-                    if self.fetches.contains_key(&get) {
-                        self.deadlines.cancel(Timer::Fetch { get });
-                        let list = body.as_deref().and_then(|body| json::read(body).ok()).and_then(|read| relays::validate(&read.value));
-                        let ok = list.is_some();
-                        if let Some(list) = list {
-                            self.relays.list = list;
-                            self.relays.last_refresh_ms = Some(now);
+                Work::Input(PartyInput::Refreshed { refresh, .. }) => {
+                    let next = match &self.phase {
+                        Phase::Connecting(Attempt { step: AttemptStep::Refreshing { refresh: waiting, then }, goal: Goal::Join { code, url, .. }, .. }) if *waiting == refresh => {
+                            let routed = code::relay_for(code, &relays).map(|relay| relay.url.clone());
+                            Some(match (then, routed) {
+                                (Refreshed::Route, Some(url)) => Work::OpenJoin { url },
+                                (Refreshed::Route, None) => Work::FailAttempt { error: PartyError::new("room_not_found", &format!("no relay owns {}", code.chars().next().unwrap_or_default())) },
+                                (Refreshed::Moved { .. }, Some(moved)) if moved != *url => Work::OpenJoin { url: moved },
+                                (Refreshed::Moved { error }, Some(_) | None) => Work::FailAttempt { error: error.clone() },
+                            })
                         }
-                        stack.push(Work::Fetched { get, ok });
+                        Phase::Idle | Phase::Connecting(_) | Phase::InRoom(_) | Phase::Reconnecting(..) | Phase::Ended(_) | Phase::Closed(_) => None,
+                    };
+                    if let Some(next) = next {
+                        let mut phase = std::mem::take(&mut self.phase);
+                        if let Phase::Connecting(Attempt { goal: Goal::Join { refreshed, .. }, .. }) = &mut phase {
+                            *refreshed = true;
+                        }
+                        self.phase = phase;
+                        stack.push(next);
                     }
                 }
                 Work::Input(PartyInput::CommandDone { cmd, threw, .. }) => {
@@ -510,7 +518,7 @@ impl Party {
                         Request::Create if busy => effects.push(PartyEffect::Done { call, outcome: failed("already_in_room", "the party is in a room or connecting") }),
                         Request::Create => {
                             stack.push(Work::Reset);
-                            let urls: Vec<String> = self.relays.list.iter().map(|relay| relay.url.clone()).collect();
+                            let urls: Vec<String> = relays.iter().map(|relay| relay.url.clone()).collect();
                             let mut conns = Vec::new();
                             for url in &urls {
                                 let conn = self.ids.mint();
@@ -532,24 +540,20 @@ impl Party {
                             Some(_) if busy => effects.push(PartyEffect::Done { call, outcome: failed("already_in_room", "the party is in a room or connecting") }),
                             Some(normalized) => {
                                 stack.push(Work::Reset);
-                                let relay = code::relay_for(&normalized, &self.relays.list).map(|relay| relay.url.clone());
+                                let relay = code::relay_for(&normalized, &relays).map(|relay| relay.url.clone());
                                 let goal = Goal::Join { code: normalized, create, url: relay.clone().unwrap_or_default(), refreshed: relay.is_none() };
-                                self.phase = Phase::Connecting(Attempt { call, goal, step: AttemptStep::Refreshing { get: 0, then: Refreshed::Route }, links: Vec::new() });
-                                match relay {
-                                    Some(url) => stack.push(Work::OpenJoin { url }),
-                                    None if self.relays.public => {
-                                        let get = self.ids.mint();
-                                        self.fetches.insert(get, Fetch::Join);
-                                        self.deadlines.set(now, FETCH_TIMEOUT_MS, Timer::Fetch { get });
-                                        effects.push(PartyEffect::Get { get, url: relays::PUBLIC_LIST_URL.to_owned() });
-                                        let mut phase = std::mem::take(&mut self.phase);
-                                        if let Phase::Connecting(attempt) = &mut phase {
-                                            attempt.step = AttemptStep::Refreshing { get, then: Refreshed::Route };
-                                        }
-                                        self.phase = phase;
+                                let step = match relay {
+                                    Some(url) => {
+                                        stack.push(Work::OpenJoin { url });
+                                        AttemptStep::Refreshing { refresh: 0, then: Refreshed::Route }
                                     }
-                                    None => stack.push(Work::Fetched { get: 0, ok: true }),
-                                }
+                                    None => {
+                                        let refresh = self.ids.mint();
+                                        effects.push(PartyEffect::Refresh { refresh });
+                                        AttemptStep::Refreshing { refresh, then: Refreshed::Route }
+                                    }
+                                };
+                                self.phase = Phase::Connecting(Attempt { call, goal, step, links: Vec::new() });
                             }
                         },
                         Request::Leave => then(&mut stack, vec![Work::Leave, Work::Done { call, outcome: Outcome::Done }]),
@@ -558,16 +562,6 @@ impl Party {
                                 stack.push(Work::DoneWhenSettled { call });
                             } else {
                                 then(&mut stack, vec![Work::Leave, Work::ReleaseAdapter, Work::MarkClosed, Work::DoneWhenSettled { call }]);
-                            }
-                        }
-                        Request::Refresh => {
-                            if self.relays.public {
-                                let get = self.ids.mint();
-                                self.fetches.insert(get, Fetch::Call(call));
-                                self.deadlines.set(now, FETCH_TIMEOUT_MS, Timer::Fetch { get });
-                                effects.push(PartyEffect::Get { get, url: relays::PUBLIC_LIST_URL.to_owned() });
-                            } else {
-                                effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(true) });
                             }
                         }
                         Request::Play => match member(false, true, true) {
@@ -692,8 +686,7 @@ impl Party {
                                     | Request::ResolveAgain
                                     | Request::AttachPlayer { .. }
                                     | Request::DetachPlayer { .. }
-                                    | Request::PlayerChanged
-                                    | Request::Refresh => Outgoing::ClearMedia,
+                                    | Request::PlayerChanged => Outgoing::ClearMedia,
                                 };
                                 effects.push(PartyEffect::Send { conn, text: wire(&message) });
                                 effects.push(PartyEffect::Done { call, outcome: Outcome::Done });
@@ -859,12 +852,7 @@ impl Party {
                             then(&mut stack, seq);
                         }
                     }
-                    Timer::Fetch { get } => {
-                        effects.push(PartyEffect::AbortGet { get });
-                        if self.fetches.contains_key(&get) {
-                            stack.push(Work::Fetched { get, ok: false });
-                        }
-                    }
+                    Timer::Fetch { .. } => {}
                     Timer::Tick => {
                         self.deadlines.set(now, TICK_MS, Timer::Tick);
                         then(&mut stack, vec![Work::Changed, Work::Step]);
@@ -1145,24 +1133,13 @@ impl Party {
                             self.phase = phase;
                         }
                         Some(Goal::Join { refreshed: false, .. }) if error.code == "room_not_found" => {
-                            if self.relays.public {
-                                let get = self.ids.mint();
-                                self.fetches.insert(get, Fetch::Join);
-                                self.deadlines.set(now, FETCH_TIMEOUT_MS, Timer::Fetch { get });
-                                effects.push(PartyEffect::Get { get, url: relays::PUBLIC_LIST_URL.to_owned() });
-                                let mut phase = std::mem::take(&mut self.phase);
-                                if let Phase::Connecting(attempt) = &mut phase {
-                                    attempt.step = AttemptStep::Refreshing { get, then: Refreshed::Moved { error } };
-                                }
-                                self.phase = phase;
-                            } else {
-                                let mut phase = std::mem::take(&mut self.phase);
-                                if let Phase::Connecting(attempt) = &mut phase {
-                                    attempt.step = AttemptStep::Refreshing { get: 0, then: Refreshed::Moved { error } };
-                                }
-                                self.phase = phase;
-                                seq.push(Work::Fetched { get: 0, ok: true });
+                            let refresh = self.ids.mint();
+                            effects.push(PartyEffect::Refresh { refresh });
+                            let mut phase = std::mem::take(&mut self.phase);
+                            if let Phase::Connecting(attempt) = &mut phase {
+                                attempt.step = AttemptStep::Refreshing { refresh, then: Refreshed::Moved { error } };
                             }
+                            self.phase = phase;
                         }
                         Some(Goal::Create { .. } | Goal::Join { .. }) | None => seq.push(Work::FailAttempt { error }),
                     }
@@ -1206,35 +1183,6 @@ impl Party {
                         }
                     }
                     self.phase = phase;
-                }
-                Work::Fetched { get, ok } => {
-                    let purpose = self.fetches.remove(&get).unwrap_or(Fetch::Join);
-                    match purpose {
-                        Fetch::Call(call) => effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(ok) }),
-                        Fetch::Background => {}
-                        Fetch::Join => {
-                            let next = match &self.phase {
-                                Phase::Connecting(Attempt { step: AttemptStep::Refreshing { get: waiting, then }, goal: Goal::Join { code, url, .. }, .. }) if *waiting == get => {
-                                    let routed = code::relay_for(code, &self.relays.list).map(|relay| relay.url.clone());
-                                    Some(match (then, routed) {
-                                        (Refreshed::Route, Some(url)) => Work::OpenJoin { url },
-                                        (Refreshed::Route, None) => Work::FailAttempt { error: PartyError::new("room_not_found", &format!("no relay owns {}", code.chars().next().unwrap_or_default())) },
-                                        (Refreshed::Moved { error }, Some(moved)) if moved != *url => Work::OpenJoin { url: moved },
-                                        (Refreshed::Moved { error }, Some(_) | None) => Work::FailAttempt { error: error.clone() },
-                                    })
-                                }
-                                Phase::Idle | Phase::Connecting(_) | Phase::InRoom(_) | Phase::Reconnecting(..) | Phase::Ended(_) | Phase::Closed(_) => None,
-                            };
-                            if let Some(next) = next {
-                                let mut phase = std::mem::take(&mut self.phase);
-                                if let Phase::Connecting(Attempt { goal: Goal::Join { refreshed, .. }, .. }) = &mut phase {
-                                    *refreshed = true;
-                                }
-                                self.phase = phase;
-                                stack.push(next);
-                            }
-                        }
-                    }
                 }
                 Work::Lost { conn, code } => {
                     let lingered = self.links.get(&conn).is_some_and(|link| matches!(link.state(), LinkState::Lingering { .. }));
@@ -1323,7 +1271,7 @@ impl Party {
                     if let Some(file) = resend {
                         seq.push(Work::SendText { conn, text: wire(&Outgoing::SetMedia { media: file.media, position_ms: Some(file.position_ms) }) });
                     }
-                    seq.push(Work::RelaysConnected);
+                    seq.push(Work::RefreshIfDue);
                     seq.extend(buffered.into_iter().map(|message| Work::Receive { message }));
                     seq.push(Work::Step);
                     if let Some((call, outcome)) = done {
@@ -1925,16 +1873,7 @@ impl Party {
                 }
                 Work::SendText { conn, text } => effects.push(PartyEffect::Send { conn, text }),
                 Work::Done { call, outcome } => effects.push(PartyEffect::Done { call, outcome }),
-                Work::RelaysConnected => {
-                    let due = self.relays.last_refresh_ms.is_none_or(|last| now - last >= REFRESH_AFTER_MS);
-                    let running = self.fetches.values().any(|fetch| *fetch == Fetch::Background);
-                    if self.relays.public && due && !running {
-                        let get = self.ids.mint();
-                        self.fetches.insert(get, Fetch::Background);
-                        self.deadlines.set(now, FETCH_TIMEOUT_MS, Timer::Fetch { get });
-                        effects.push(PartyEffect::Get { get, url: relays::PUBLIC_LIST_URL.to_owned() });
-                    }
-                }
+                Work::RefreshIfDue => effects.push(PartyEffect::RefreshIfDue),
             }
         }
         let kept = self.phase.seat().map(|seat| seat.conn);
