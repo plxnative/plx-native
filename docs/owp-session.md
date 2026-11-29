@@ -42,8 +42,8 @@ attached. The reads ride on every input, so a step or a status always sees the p
 | `Call { call, request }` | An API call (SDK.md §16.2), with an ID the host picks. |
 | `Net { conn, event }` | `Opened`, `OpenFailed`, `Text` or `Closed(code)` on a connection the session opened. A `Closed` before `Opened` counts as `OpenFailed` (SDK.md §7.1). |
 | `Refreshed { refresh }` | The `Refresh` the party asked for is done, valid or not. |
-| `CommandDone { cmd, threw }` | An adapter command finished or threw. |
-| `Resolved { search, answer }` | The resolver answered, or threw (`None`). |
+| `CommandDone { cmd, result }` | An adapter command finished, or threw: `Err(HostError)` with what it threw. |
+| `Resolved { search, answer }` | The resolver's candidates, or `Err(HostError)` with what it threw. |
 | `Probed { probe, duration_ms }` | A probe returned a duration, or nothing or a throw (`None`). |
 | `Drawn { u }` | The answer to `Draw`: a number in [0, 1). |
 | `Wake` | `next_wake_ms()` has come. |
@@ -64,6 +64,10 @@ attached. The reads ride on every input, so a step or a status always sees the p
 `state()` is the published state after the last input, and `room_position_ms(now)` the room's position.
 `state().room` and an `Action`'s `room` hold only the room fields of SDK.md §16.6, with each participant and
 its match cut the same way: no `type`, `media`, `action` or unknown member.
+
+The host's errors cross unchanged (SDK.md §9.2, §15): `ResolveFailed` carries `ResolveError::Threw` with the
+`HostError` of `Resolved`, or `ResolveError::TimedOut` after the resolve timeout, and `PlayBlocked` carries the
+`HostError` of the refused `play`.
 
 ## IDs and cancellation
 
@@ -111,7 +115,8 @@ waits for `Drawn`.
   timer past 2^31 ms, the fetch's 5 s, a computed position past 2^53, the time rules above, the close of
   a connection given up before it opens, a connection that closes before it opens, the role taken from
   the first entry with the own peer ID (SDK.md §8), the published room's fields, the resume buffer and its
-  bound, a second party using the list another party refreshed, and the background refresh's schedule.
+  bound, a second party using the list another party refreshed, the background refresh's schedule, and the
+  host's errors carried by `ResolveFailed` and `PlayBlocked`.
 - The fuzz target `owp_party` feeds calls and answers, some with dead IDs, to a party and its `Relays`. It
   checks for no panic, one `Done` per call and per refresh, every `Open` closed, one command per lane, no
   effect on a dead ID, and no deadline left in either once `close` has run and every open effect has its

@@ -1,5 +1,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use super::{HostError, ResolveError};
 use crate::json::Json;
 use crate::matching::{self, Candidate, Outcome, ProbeRun, Progress, Walk};
 
@@ -19,7 +20,7 @@ enum Choosing {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchingEvent {
     Start { search: u64, media: Json, walk: bool },
-    Resolved { now_ms: i64, search: u64, answer: Option<Vec<Candidate>>, next: u64 },
+    Resolved { now_ms: i64, search: u64, answer: Result<Vec<Candidate>, HostError>, next: u64 },
     ResolveTimedOut { now_ms: i64, search: u64, next: u64 },
     Probed { now_ms: i64, probe: u64, duration_ms: Option<i64>, next: u64 },
     ProbeTimedOut { now_ms: i64, probe: u64, next: u64 },
@@ -38,7 +39,7 @@ pub enum MatchingEffect {
     CancelProbe { probe: u64 },
     ArmProbe { probe: u64, delay_ms: i64 },
     DisarmProbe { probe: u64 },
-    ResolveFailed { timeout: bool },
+    ResolveFailed { error: ResolveError },
     Walked { outcome: Outcome, ranked: Vec<Candidate> },
     Chosen { call: u64, candidate: Candidate, duration_ms: i64 },
     Refused { call: u64 },
@@ -100,10 +101,11 @@ impl Matching {
             MatchingEvent::Resolved { now_ms, search, answer, next } => match std::mem::replace(&mut self.search, Search::Idle) {
                 Search::Resolving { search: running, walk, media } if running == search => {
                     effects.push(MatchingEffect::DisarmResolve { search });
-                    if answer.is_none() {
-                        effects.push(MatchingEffect::ResolveFailed { timeout: false });
-                    }
-                    let (next_search, candidates) = resolved(&media, answer.unwrap_or_default(), walk, now_ms, next, effects);
+                    let answer = answer.unwrap_or_else(|error| {
+                        effects.push(MatchingEffect::ResolveFailed { error: ResolveError::Threw(error) });
+                        Vec::new()
+                    });
+                    let (next_search, candidates) = resolved(&media, answer, walk, now_ms, next, effects);
                     self.candidates = candidates;
                     self.search = next_search;
                 }
@@ -112,7 +114,7 @@ impl Matching {
             MatchingEvent::ResolveTimedOut { now_ms, search, next } => match std::mem::replace(&mut self.search, Search::Idle) {
                 Search::Resolving { search: running, walk, media } if running == search => {
                     effects.push(MatchingEffect::CancelResolve { search });
-                    effects.push(MatchingEffect::ResolveFailed { timeout: true });
+                    effects.push(MatchingEffect::ResolveFailed { error: ResolveError::TimedOut });
                     let (next_search, candidates) = resolved(&media, Vec::new(), walk, now_ms, next, effects);
                     self.candidates = candidates;
                     self.search = next_search;

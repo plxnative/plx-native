@@ -7,7 +7,7 @@ use super::matcher::{Matching, MatchingEffect, MatchingEvent};
 use super::relays::Relays;
 use super::view;
 use super::{
-    Answer, Attached, Attempt, AttemptStep, Binding, EndReason, Goal, Hold, Media, NetEvent, Outcome, Own, OwnFile, PartyEffect, PartyError, PartyEvent, PartyInput, PartyState,
+    Answer, Attached, Attempt, AttemptStep, Binding, EndReason, Goal, Hold, HostError, Media, NetEvent, Outcome, Own, OwnFile, PartyEffect, PartyError, PartyEvent, PartyInput, PartyState,
     Phase, Pick, Reads, Refreshed, Request, Resume, ResumeStep, Seat, Session, Status, StatusValues, BACKOFF_CEILING_MS, BACKOFF_FIRST_MS, HEARTBEAT_MS, HELD_LOADING_MS, HOLD_MS,
     MAX_RESUME_BUFFER, RESOLVE_TIMEOUT_MS, RESUME_FOR_MS, STATUS_SPACING_MS, TICK_MS,
 };
@@ -95,8 +95,8 @@ enum Work {
     SettleReleased,
     DoneWhenSettled { call: u64 },
     Enqueue { player: u64, job: Job },
-    LaneFx { player: u64, fx: Vec<LaneEffect>, threw: bool },
-    PlayRefused { player: u64 },
+    LaneFx { player: u64, fx: Vec<LaneEffect>, failed: Option<HostError> },
+    PlayRefused { player: u64, error: HostError },
     DrainEnd { player: u64 },
     Step,
     StepIfWanted,
@@ -436,7 +436,7 @@ impl Party {
                         stack.push(next);
                     }
                 }
-                Work::Input(PartyInput::CommandDone { cmd, threw, .. }) => {
+                Work::Input(PartyInput::CommandDone { cmd, result, .. }) => {
                     let player = self.lanes.iter().find(|(_, lane)| lane.running_cmd() == Some(cmd)).map(|(player, _)| *player);
                     if let Some(player) = player {
                         let next = self.ids.mint();
@@ -444,7 +444,7 @@ impl Party {
                         if let Some(lane) = self.lanes.get_mut(&player) {
                             lane.step(LaneEvent::Finished { cmd, next }, &mut fx);
                         }
-                        stack.push(Work::LaneFx { player, fx, threw });
+                        stack.push(Work::LaneFx { player, fx, failed: result.err() });
                     }
                 }
                 Work::Input(PartyInput::Resolved { search, answer, .. }) => {
@@ -1504,7 +1504,7 @@ impl Party {
                             MatchingEffect::CancelProbe { probe } => effects.push(PartyEffect::CancelProbe { probe }),
                             MatchingEffect::ArmProbe { probe, delay_ms } => self.deadlines.set(now, delay_ms, Timer::ProbeDeadline { probe }),
                             MatchingEffect::DisarmProbe { probe } => self.deadlines.cancel(Timer::ProbeDeadline { probe }),
-                            MatchingEffect::ResolveFailed { timeout } => effects.push(PartyEffect::Event(PartyEvent::ResolveFailed { timeout })),
+                            MatchingEffect::ResolveFailed { error } => effects.push(PartyEffect::Event(PartyEvent::ResolveFailed { error })),
                             MatchingEffect::Walked { outcome, ranked } => seq.push(Work::WalkDone { outcome, ranked }),
                             MatchingEffect::Chosen { call, candidate, duration_ms } => seq.push(Work::ChooseWith { call, candidate, duration_ms }),
                             MatchingEffect::Refused { call } => effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(false) }),
@@ -1611,16 +1611,16 @@ impl Party {
                     let cmd = self.ids.mint();
                     let mut fx = Vec::new();
                     self.lanes.entry(player).or_default().step(LaneEvent::Push { job, cmd }, &mut fx);
-                    stack.push(Work::LaneFx { player, fx, threw: false });
+                    stack.push(Work::LaneFx { player, fx, failed: None });
                 }
-                Work::LaneFx { player, fx, threw } => {
+                Work::LaneFx { player, fx, failed } => {
                     let mut seq = Vec::new();
                     for effect in fx {
                         match effect {
                             LaneEffect::Run { cmd, action } => effects.push(PartyEffect::Command { cmd, player, action }),
                             LaneEffect::Finished { action } => {
-                                if action == PlayerAction::Play && threw {
-                                    seq.push(Work::PlayRefused { player });
+                                if let (PlayerAction::Play, Some(error)) = (action, &failed) {
+                                    seq.push(Work::PlayRefused { player, error: error.clone() });
                                 }
                             }
                             LaneEffect::Drained => seq.push(Work::DrainEnd { player }),
@@ -1628,13 +1628,13 @@ impl Party {
                     }
                     then(&mut stack, seq);
                 }
-                Work::PlayRefused { player } => {
+                Work::PlayRefused { player, error } => {
                     let playing = self.phase.seat().is_some_and(|seat| view::timeline(&seat.room).phase == RoomPhase::Playing);
                     let paused = self.reads.as_ref().is_some_and(|reads| reads.paused);
                     if let (Some(current), Binding::Bound { applied_rate, nudging, blocked: false }) = (attached_player(&self.attached), self.binding) {
                         if current == player && paused && playing {
                             self.binding = Binding::Bound { applied_rate, nudging, blocked: true };
-                            then(&mut stack, vec![Work::Changed, Work::Emit { events: vec![PartyEvent::PlayBlocked] }]);
+                            then(&mut stack, vec![Work::Changed, Work::Emit { events: vec![PartyEvent::PlayBlocked { error }] }]);
                         }
                     }
                 }

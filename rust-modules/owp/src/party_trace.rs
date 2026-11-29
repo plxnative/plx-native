@@ -3,10 +3,12 @@ use crate::matching::Candidate;
 use crate::message::{Control, MatchState, PlayerState};
 use crate::party::deadlines::{Deadlines, Timer};
 use crate::party::link::{Link, LinkEffect, LinkEvent};
-use crate::party::{Moment, NetEvent, Outcome, Party, PartyEffect, PartyEvent, PartyInput, PlayerAction, Reads, Relays, RelaysEffect, RelaysInput, Request};
+use crate::party::{HostError, Moment, NetEvent, Outcome, Party, PartyEffect, PartyEvent, PartyInput, PlayerAction, Reads, Relays, RelaysEffect, RelaysInput, Request, ResolveError};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const TRACES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/vectors/party.json");
+const RESOLVER_THREW: &str = "the scripted resolver threw";
+const PLAYER_THREW: &str = "the scripted adapter threw";
 
 fn field<'a>(value: &'a Json, name: &str) -> &'a Json {
     value.get(name).unwrap_or(&Json::Null)
@@ -146,6 +148,7 @@ struct Driver {
     resolving: Option<(u64, String)>,
     probes: BTreeMap<String, u64>,
     out: Output,
+    raw_events: Vec<PartyEvent>,
     faults: Vec<String>,
 }
 
@@ -190,6 +193,7 @@ impl Driver {
             resolving: None,
             probes: BTreeMap::new(),
             out: Output::default(),
+            raw_events: Vec::new(),
             faults: Vec::new(),
         }
     }
@@ -369,7 +373,10 @@ impl Driver {
                 }
                 self.out.done.push(object(entry));
             }
-            PartyEffect::Event(event) => self.out.event.push(event_json(event)),
+            PartyEffect::Event(event) => {
+                self.raw_events.push(event.clone());
+                self.out.event.push(event_json(event));
+            }
             PartyEffect::Draw => self.ready.push_front(Ready::Draw),
         }
     }
@@ -400,7 +407,8 @@ impl Driver {
                             adapter.apply(action, threw, now);
                             threw
                         });
-                        self.feed(PartyInput::CommandDone { at: self.at(), cmd, threw: threw.unwrap_or(false) });
+                        let result = if threw.unwrap_or(false) { Err(HostError::new(PLAYER_THREW)) } else { Ok(()) };
+                        self.feed(PartyInput::CommandDone { at: self.at(), cmd, result });
                     }
                     Ready::Draw => match self.random.pop_front() {
                         Some(u) => self.feed(PartyInput::Drawn { at: self.at(), u }),
@@ -612,16 +620,17 @@ impl Driver {
                 let adapter = self.adapter(&player);
                 let threw = throws || (action == PlayerAction::Play && adapter.play_throws);
                 adapter.apply(action, threw, now);
-                self.feed(PartyInput::CommandDone { at: self.at(), cmd, threw });
+                let result = if threw { Err(HostError::new(PLAYER_THREW)) } else { Ok(()) };
+                self.feed(PartyInput::CommandDone { at: self.at(), cmd, result });
             }
         } else if let Some(Json::Array(candidates)) = step.get("answer") {
             if let Some((search, _)) = self.resolving.take() {
                 let answer = candidates.iter().map(candidate_of).collect();
-                self.feed(PartyInput::Resolved { at: self.at(), search, answer: Some(answer) });
+                self.feed(PartyInput::Resolved { at: self.at(), search, answer: Ok(answer) });
             }
         } else if step.get("answerThrows").is_some() {
             if let Some((search, _)) = self.resolving.take() {
-                self.feed(PartyInput::Resolved { at: self.at(), search, answer: None });
+                self.feed(PartyInput::Resolved { at: self.at(), search, answer: Err(HostError::new(RESOLVER_THREW)) });
             }
         } else if let Some(id) = text(step, "probeAnswer") {
             if let Some(probe) = self.probes.remove(&id) {
@@ -774,8 +783,8 @@ fn event_json(event: PartyEvent) -> Json {
         PartyEvent::ParticipantJoined { participant } => object(vec![("type", string("participantJoined")), ("peerId", field(&participant, "peerId").clone())]),
         PartyEvent::ParticipantLeft { participant } => object(vec![("type", string("participantLeft")), ("peerId", field(&participant, "peerId").clone())]),
         PartyEvent::Error { error } => object(vec![("type", string("error")), ("code", string(&error.code)), ("re", opt_string(error.re.as_deref()))]),
-        PartyEvent::ResolveFailed { timeout } => object(vec![("type", string("resolveFailed")), ("timeout", Json::Bool(timeout))]),
-        PartyEvent::PlayBlocked => object(vec![("type", string("playBlocked"))]),
+        PartyEvent::ResolveFailed { error } => object(vec![("type", string("resolveFailed")), ("timeout", Json::Bool(error == ResolveError::TimedOut))]),
+        PartyEvent::PlayBlocked { .. } => object(vec![("type", string("playBlocked"))]),
         PartyEvent::Ended { reason, error } => object(vec![("type", string("ended")), ("reason", string(reason.name())), ("error", opt_string(error.as_ref().map(|error| error.code.as_str())))]),
     }
 }
@@ -1265,6 +1274,24 @@ fn a_background_refresh_waits_a_day_after_a_success_and_never_runs_twice() {
     own.step(RelaysInput::RefreshIfDue { now_ms: 0 }, &mut effects);
     own.step(RelaysInput::Refresh { now_ms: 0, call: 3 }, &mut effects);
     assert_eq!(effects, [RelaysEffect::Done { call: 3, valid: true }], "a self-hosted relay never fetches");
+}
+
+fn raw_events_at(trace: usize, step: usize) -> Vec<PartyEvent> {
+    let mut driver = driver_after(trace, step);
+    let cases = traces();
+    let Json::Array(steps) = field(field(&cases[trace], "input"), "steps") else { panic!("steps") };
+    driver.run(&steps[step]);
+    driver.raw_events
+}
+
+#[test]
+fn the_host_errors_reach_resolve_failed_and_play_blocked_unchanged() {
+    let thrown = raw_events_at(32, 2);
+    assert!(thrown.contains(&PartyEvent::ResolveFailed { error: ResolveError::Threw(HostError::new(RESOLVER_THREW)) }), "{thrown:?}");
+    let late = raw_events_at(10, 6);
+    assert!(late.contains(&PartyEvent::ResolveFailed { error: ResolveError::TimedOut }), "{late:?}");
+    let refused = raw_events_at(5, 4);
+    assert!(refused.contains(&PartyEvent::PlayBlocked { error: HostError::new(PLAYER_THREW) }), "{refused:?}");
 }
 
 #[test]

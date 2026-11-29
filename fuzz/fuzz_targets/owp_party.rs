@@ -2,7 +2,7 @@
 use libfuzzer_sys::fuzz_target;
 use plx_owp::matching::Candidate;
 use plx_owp::message::Control;
-use plx_owp::party::{Moment, NetEvent, Party, PartyEffect, PartyInput, Reads, Relays, RelaysEffect, RelaysInput, Request};
+use plx_owp::party::{HostError, Moment, NetEvent, Party, PartyEffect, PartyInput, Reads, Relays, RelaysEffect, RelaysInput, Request};
 use plxnative_fuzz as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -268,15 +268,15 @@ impl Model {
                 if let Some((&player, &cmd)) = self.running.iter().nth(bytes.pick(self.running.len().max(1))) {
                     self.running.remove(&player);
                     self.ended_ids.insert(cmd);
-                    let threw = bytes.flag();
-                    self.feed(PartyInput::CommandDone { at: self.at(), cmd, threw });
+                    let result = if bytes.flag() { Err(HostError::new("threw")) } else { Ok(()) };
+                    self.feed(PartyInput::CommandDone { at: self.at(), cmd, result });
                 }
             }
             8 => {
                 if let Some(&search) = self.resolves.iter().next() {
                     self.resolves.remove(&search);
                     self.ended_ids.insert(search);
-                    let answer = bytes.flag().then(|| (0..bytes.pick(4)).map(|_| candidate(bytes)).collect());
+                    let answer = bytes.flag().then(|| (0..bytes.pick(4)).map(|_| candidate(bytes)).collect()).ok_or_else(|| HostError::new("threw"));
                     self.feed(PartyInput::Resolved { at: self.at(), search, answer });
                 }
             }
@@ -302,8 +302,8 @@ impl Model {
             12 => {
                 let dead = self.ended_ids.iter().nth(bytes.pick(self.ended_ids.len().max(1))).copied().unwrap_or(9999);
                 match bytes.pick(6) {
-                    0 => self.feed(PartyInput::CommandDone { at: self.at(), cmd: dead, threw: false }),
-                    1 => self.feed(PartyInput::Resolved { at: self.at(), search: dead, answer: Some(Vec::new()) }),
+                    0 => self.feed(PartyInput::CommandDone { at: self.at(), cmd: dead, result: Ok(()) }),
+                    1 => self.feed(PartyInput::Resolved { at: self.at(), search: dead, answer: Ok(Vec::new()) }),
                     2 => self.feed(PartyInput::Probed { at: self.at(), probe: dead, duration_ms: Some(1) }),
                     3 => {
                         let get = self.ended_gets.iter().nth(bytes.pick(self.ended_gets.len().max(1))).copied().unwrap_or(9999);
@@ -374,9 +374,9 @@ impl Model {
                 self.feed(PartyInput::Refreshed { at: self.at(), refresh });
             } else if let Some((player, cmd)) = self.running.pop_first() {
                 let _ = player;
-                self.feed(PartyInput::CommandDone { at: self.at(), cmd, threw: false });
+                self.feed(PartyInput::CommandDone { at: self.at(), cmd, result: Ok(()) });
             } else if let Some(search) = self.resolves.pop_first() {
-                self.feed(PartyInput::Resolved { at: self.at(), search, answer: None });
+                self.feed(PartyInput::Resolved { at: self.at(), search, answer: Err(HostError::new("drained")) });
             } else if let Some(probe) = self.probes.pop_first() {
                 self.feed(PartyInput::Probed { at: self.at(), probe, duration_ms: None });
             } else if let Some(due) = self.next_due() {

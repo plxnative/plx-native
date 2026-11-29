@@ -89,6 +89,23 @@ impl PartyError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostError {
+    pub message: String,
+}
+
+impl HostError {
+    pub fn new(message: &str) -> HostError {
+        HostError { message: message.to_owned() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveError {
+    Threw(HostError),
+    TimedOut,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reads {
     pub position_ms: i64,
@@ -145,8 +162,8 @@ pub enum PartyInput {
     Call { at: Moment, call: u64, request: Request },
     Net { at: Moment, conn: u64, event: NetEvent },
     Refreshed { at: Moment, refresh: u64 },
-    CommandDone { at: Moment, cmd: u64, threw: bool },
-    Resolved { at: Moment, search: u64, answer: Option<Vec<Candidate>> },
+    CommandDone { at: Moment, cmd: u64, result: Result<(), HostError> },
+    Resolved { at: Moment, search: u64, answer: Result<Vec<Candidate>, HostError> },
     Probed { at: Moment, probe: u64, duration_ms: Option<i64> },
     Drawn { at: Moment, u: f64 },
     Wake { at: Moment },
@@ -181,8 +198,8 @@ pub enum PartyEvent {
     ParticipantJoined { participant: Json },
     ParticipantLeft { participant: Json },
     Error { error: PartyError },
-    ResolveFailed { timeout: bool },
-    PlayBlocked,
+    ResolveFailed { error: ResolveError },
+    PlayBlocked { error: HostError },
     Ended { reason: EndReason, error: Option<PartyError> },
 }
 
