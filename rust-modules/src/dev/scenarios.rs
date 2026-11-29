@@ -81,7 +81,6 @@ pub(crate) struct DevFlags {
     /// `plxnative-nobudget`: read at boot, applied to the one `Budget` at boot, and kept here so
     /// a log reader can tell an A leg from a B leg by the flags the boot recorded.
     pub(crate) nobudget: bool,
-    pub(crate) home_one_poster: bool,
 }
 
 /// Every dev-trigger arm's own retry counter, oscillator phase and one-shot latch — the state
