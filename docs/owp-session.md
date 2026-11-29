@@ -117,5 +117,7 @@ waits for `Drawn`.
   effect on a dead ID, and no deadline left in either once `close` has run and every open effect has its
   answer.
 
-`Party` is registered in `ci/machines.ini`, with two child machines, `Link` (one connection) and `Lane` (one
-adapter's commands). `Relays` is registered on its own. Each machine's `transition` does every write.
+`Party` is registered in `ci/machines.ini`, with three child machines: `Link` (one connection), `Lane` (one
+adapter's commands) and `Matching` (the resolve, probe and cancellation lifecycle of SDK.md §9). `Party`
+decides when matching starts and applies its result to the player. `Relays` is registered on its own. Each
+machine's `transition` does every write.

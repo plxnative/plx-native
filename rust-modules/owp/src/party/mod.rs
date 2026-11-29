@@ -4,6 +4,7 @@ pub(crate) mod deadlines;
 mod lane;
 pub(crate) mod link;
 mod machine;
+mod matcher;
 mod relays;
 mod view;
 
@@ -12,7 +13,7 @@ pub use machine::Party;
 pub use relays::{relay_at, RelaySource, Relays, RelaysEffect, RelaysInput};
 
 use crate::json::Json;
-use crate::matching::{Candidate, Walk};
+use crate::matching::Candidate;
 use crate::message::{Control, Incoming, MatchReport, PlayerState};
 use crate::timeline::Timeline;
 use link::Hello;
@@ -425,28 +426,6 @@ enum Pick {
     None,
     Chosen(Candidate),
     Offered { candidate: Candidate, delta_ms: i64 },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Search {
-    Idle,
-    Resolving { search: u64, walk: bool },
-    Walking { walk: Walk, ranked: Vec<Candidate>, probe: u64, started_ms: i64 },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Choosing {
-    Idle,
-    Probing { probe: u64, call: u64, candidate: Candidate },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Matching {
-    search: Search,
-    choosing: Choosing,
-    report: Option<MatchReport>,
-    pick: Pick,
-    candidates: Vec<(Candidate, Option<i64>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

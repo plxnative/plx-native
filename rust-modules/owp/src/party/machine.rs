@@ -3,16 +3,17 @@
 use super::deadlines::{self, Deadlines, Ids, Timer};
 use super::lane::{Job, JobKind, Lane, LaneEffect, LaneEvent, PlayerAction};
 use super::link::{Hello, Link, LinkEffect, LinkEvent, LinkState, CONNECT_TIMEOUT_MS};
+use super::matcher::{Matching, MatchingEffect, MatchingEvent};
 use super::relays::Relays;
 use super::view;
 use super::{
-    Answer, Attached, Attempt, AttemptStep, Binding, Choosing, EndReason, Goal, Hold, Matching, Media, Moment, NetEvent, Outcome, Own, OwnFile, PartyEffect, PartyError, PartyEvent, PartyInput, PartyState,
-    Phase, Pick, Reads, Refreshed, Request, Resume, ResumeStep, Search, Seat, Session, Status, StatusValues, BACKOFF_CEILING_MS, BACKOFF_FIRST_MS, HEARTBEAT_MS, HELD_LOADING_MS, HOLD_MS,
+    Answer, Attached, Attempt, AttemptStep, Binding, EndReason, Goal, Hold, Media, NetEvent, Outcome, Own, OwnFile, PartyEffect, PartyError, PartyEvent, PartyInput, PartyState,
+    Phase, Pick, Reads, Refreshed, Request, Resume, ResumeStep, Seat, Session, Status, StatusValues, BACKOFF_CEILING_MS, BACKOFF_FIRST_MS, HEARTBEAT_MS, HELD_LOADING_MS, HOLD_MS,
     MAX_RESUME_BUFFER, RESOLVE_TIMEOUT_MS, RESUME_FOR_MS, STATUS_SPACING_MS, TICK_MS,
 };
 use crate::code;
 use crate::json::{self, Json, Text};
-use crate::matching::{self, Candidate, Outcome as WalkOutcome, ProbeRun, Progress, Walk};
+use crate::matching::{self, Candidate, Outcome as WalkOutcome};
 use crate::media::{self, Direction};
 use crate::message::{decode, Incoming, MatchReport, MatchState, Outgoing, PingId, PlayerState, Received};
 use crate::reconcile::{self, Action, Player as StepPlayer, StepInput};
@@ -37,6 +38,8 @@ pub struct Party {
     player: PlayerState,
     offset_ms: i64,
     matching: Matching,
+    report: Option<MatchReport>,
+    pick: Pick,
     status: Status,
     hold: Hold,
     released_waiters: Vec<u64>,
@@ -79,7 +82,7 @@ enum Work {
     StartMatching { walk: bool },
     RestartSearch,
     CancelMatching,
-    WalkOn,
+    MatchFx { fx: Vec<MatchingEffect> },
     WalkDone { outcome: WalkOutcome, ranked: Vec<Candidate> },
     ChooseWith { call: u64, candidate: Candidate, duration_ms: i64 },
     Rebind,
@@ -179,13 +182,13 @@ fn wanting(attached: Attached, wanted: bool) -> Attached {
     }
 }
 
-fn bindable(attached: &Attached, phase: &Phase, matching: &Matching) -> bool {
+fn bindable(attached: &Attached, phase: &Phase, matched: Option<MatchReport>, pick: &Pick) -> bool {
     let Attached::Player { reference, .. } = attached else { return false };
     let Some(seat) = phase.seat() else { return false };
-    let state = matching.report.map(|report| report.state);
+    let state = matched.map(|report| report.state);
     seat.media.descriptor().is_some()
         && !seat.own.pending()
-        && chosen(&matching.pick).is_some_and(|choice| &choice.reference == reference)
+        && chosen(pick).is_some_and(|choice| &choice.reference == reference)
         && matches!(state, Some(MatchState::Matched | MatchState::Mismatched))
 }
 
@@ -195,10 +198,10 @@ fn released_busy(lanes: &BTreeMap<u64, Lane>, attached: &Attached) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compute_player(phase: &Phase, matching: &Matching, attached: &Attached, binding: Binding, reads: Option<&Reads>, lanes: &BTreeMap<u64, Lane>, relay_now_ms: Option<i64>, offset_ms: i64) -> PlayerState {
+fn compute_player(phase: &Phase, matched: Option<MatchReport>, attached: &Attached, binding: Binding, reads: Option<&Reads>, lanes: &BTreeMap<u64, Lane>, relay_now_ms: Option<i64>, offset_ms: i64) -> PlayerState {
     let Some(seat) = phase.seat() else { return PlayerState::Idle };
     let Some(media) = seat.media.descriptor() else { return PlayerState::Idle };
-    if matching.report.is_some_and(|report| report.state == MatchState::Unavailable) || matches!(attached, Attached::Away) {
+    if matched.is_some_and(|report| report.state == MatchState::Unavailable) || matches!(attached, Attached::Away) {
         return PlayerState::Idle;
     }
     let Attached::Player { player, .. } = attached else { return PlayerState::Loading };
@@ -226,13 +229,13 @@ fn compute_player(phase: &Phase, matching: &Matching, attached: &Attached, bindi
     PlayerState::Ready
 }
 
-fn build_view(phase: &Phase, matching: &Matching, links: &BTreeMap<u64, Link>, offset_ms: i64, player: PlayerState) -> PartyState {
+fn build_view(phase: &Phase, matched: Option<MatchReport>, pick: &Pick, candidates: &[(Candidate, Option<i64>)], links: &BTreeMap<u64, Link>, offset_ms: i64, player: PlayerState) -> PartyState {
     let seat = phase.seat();
     let me = seat.is_some_and(|seat| view::has_peer(&seat.room, &seat.session.peer_id));
     let is_host = seat.is_some_and(|seat| view::is_host(&seat.room, &seat.session.peer_id));
     let everyone = seat.is_some_and(|seat| view::everyone_controls(&seat.room));
     let media = seat.and_then(|seat| seat.media.descriptor().cloned());
-    let (choice, mismatch) = match &matching.pick {
+    let (choice, mismatch) = match pick {
         Pick::None => (None, None),
         Pick::Chosen(candidate) => (Some(candidate.clone()), None),
         Pick::Offered { candidate, delta_ms } => (None, Some((candidate.clone(), *delta_ms))),
@@ -242,10 +245,10 @@ fn build_view(phase: &Phase, matching: &Matching, links: &BTreeMap<u64, Link>, o
         peer_id: seat.map(|seat| seat.session.peer_id.clone()),
         room: seat.map(|seat| seat.room.clone()),
         media: media.clone(),
-        report: matching.report,
+        report: matched,
         choice,
         mismatch,
-        candidates: matching.candidates.clone(),
+        candidates: candidates.to_vec(),
         offset_ms,
         player,
         end_reason: phase.end_reason(),
@@ -295,7 +298,9 @@ impl Party {
             binding: Binding::Unbound,
             player: PlayerState::Idle,
             offset_ms: 0,
-            matching: Matching { search: Search::Idle, choosing: Choosing::Idle, report: None, pick: Pick::None, candidates: Vec::new() },
+            matching: Matching::new(),
+            report: None,
+            pick: Pick::None,
             status: Status::Off,
             hold: Hold::None,
             released_waiters: Vec::new(),
@@ -443,49 +448,16 @@ impl Party {
                     }
                 }
                 Work::Input(PartyInput::Resolved { search, answer, .. }) => {
-                    let walk = match &self.matching.search {
-                        Search::Resolving { search: running, walk } if *running == search => Some(*walk),
-                        Search::Idle | Search::Resolving { .. } | Search::Walking { .. } => None,
-                    };
-                    if let Some(walk) = walk {
-                        self.deadlines.cancel(Timer::ResolveTimeout { search });
-                        if answer.is_none() {
-                            effects.push(PartyEffect::Event(PartyEvent::ResolveFailed { timeout: false }));
-                        }
-                        let media = self.phase.seat().and_then(|seat| seat.media.descriptor().cloned()).unwrap_or(Json::Null);
-                        let ranked = matching::rank(&media, answer.unwrap_or_default());
-                        let started = Walk::new(&media, &ranked);
-                        self.matching.candidates = ranked.iter().cloned().zip(started.deltas().iter().copied()).collect();
-                        if walk {
-                            self.matching.search = Search::Walking { walk: started, ranked, probe: 0, started_ms: now };
-                            stack.push(Work::WalkOn);
-                        } else {
-                            self.matching.search = Search::Idle;
-                        }
-                    }
+                    let next = self.ids.mint();
+                    let mut fx = Vec::new();
+                    self.matching.step(MatchingEvent::Resolved { now_ms: now, search, answer, next }, &mut fx);
+                    stack.push(Work::MatchFx { fx });
                 }
                 Work::Input(PartyInput::Probed { probe, duration_ms, .. }) => {
-                    let search = std::mem::replace(&mut self.matching.search, Search::Idle);
-                    match search {
-                        Search::Walking { walk, ranked, probe: running, started_ms } if running == probe && probe != 0 => {
-                            self.deadlines.cancel(Timer::ProbeDeadline { probe });
-                            let walk = walk.answered(ProbeRun { duration_ms, took_ms: now - started_ms });
-                            self.matching.candidates = ranked.iter().cloned().zip(walk.deltas().iter().copied()).collect();
-                            self.matching.search = Search::Walking { walk, ranked, probe: 0, started_ms: now };
-                            stack.push(Work::WalkOn);
-                        }
-                        other @ (Search::Idle | Search::Resolving { .. } | Search::Walking { .. }) => {
-                            self.matching.search = other;
-                            let choosing = std::mem::replace(&mut self.matching.choosing, Choosing::Idle);
-                            match choosing {
-                                Choosing::Probing { probe: running, call, candidate } if running == probe => match matching::counting(duration_ms) {
-                                    Some(duration_ms) => stack.push(Work::ChooseWith { call, candidate, duration_ms }),
-                                    None => effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(false) }),
-                                },
-                                other @ (Choosing::Idle | Choosing::Probing { .. }) => self.matching.choosing = other,
-                            }
-                        }
-                    }
+                    let next = self.ids.mint();
+                    let mut fx = Vec::new();
+                    self.matching.step(MatchingEvent::Probed { now_ms: now, probe, duration_ms, next }, &mut fx);
+                    stack.push(Work::MatchFx { fx });
                 }
                 Work::Input(PartyInput::Call { call, request, .. }) => {
                     if self.phase.closed() && request != Request::Close {
@@ -721,39 +693,30 @@ impl Party {
                                 effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(false) });
                                 continue;
                             }
-                            if let Choosing::Probing { probe, call: earlier, .. } = std::mem::replace(&mut self.matching.choosing, Choosing::Idle) {
-                                effects.push(PartyEffect::CancelProbe { probe });
-                                effects.push(PartyEffect::Done { call: earlier, outcome: Outcome::Answer(false) });
-                            }
-                            match (matching::counting(candidate.duration_ms), candidate.probe) {
-                                (Some(duration_ms), _) => stack.push(Work::ChooseWith { call, candidate, duration_ms }),
-                                (None, true) => {
-                                    let probe = self.ids.mint();
-                                    effects.push(PartyEffect::Probe { probe, candidate: candidate.id.clone() });
-                                    self.matching.choosing = Choosing::Probing { probe, call, candidate };
-                                }
-                                (None, false) => effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(false) }),
-                            }
+                            let probe = self.ids.mint();
+                            let mut fx = Vec::new();
+                            self.matching.step(MatchingEvent::Choose { call, candidate, probe }, &mut fx);
+                            stack.push(Work::MatchFx { fx });
                         }
                         Request::AcceptMismatch => {
                             let mut seq = Vec::new();
-                            if let Pick::Offered { candidate, delta_ms } = std::mem::replace(&mut self.matching.pick, Pick::None) {
-                                self.matching.pick = Pick::Chosen(candidate);
-                                self.matching.report = report(MatchState::Mismatched, Some(delta_ms));
+                            if let Pick::Offered { candidate, delta_ms } = std::mem::replace(&mut self.pick, Pick::None) {
+                                self.pick = Pick::Chosen(candidate);
+                                self.report = report(MatchState::Mismatched, Some(delta_ms));
                                 seq.extend([Work::Rebind, Work::Changed, Work::Step]);
                             } else {
-                                self.matching.pick = self.view.choice.clone().map_or(Pick::None, Pick::Chosen);
+                                self.pick = self.view.choice.clone().map_or(Pick::None, Pick::Chosen);
                             }
                             seq.push(Work::Done { call, outcome: Outcome::Done });
                             then(&mut stack, seq);
                         }
                         Request::DeclineMismatch => {
                             let mut seq = Vec::new();
-                            if let Pick::Offered { delta_ms, .. } = std::mem::replace(&mut self.matching.pick, Pick::None) {
-                                self.matching.report = report(MatchState::Unavailable, Some(delta_ms));
+                            if let Pick::Offered { delta_ms, .. } = std::mem::replace(&mut self.pick, Pick::None) {
+                                self.report = report(MatchState::Unavailable, Some(delta_ms));
                                 seq.extend([Work::Rebind, Work::Changed]);
                             } else {
-                                self.matching.pick = self.view.choice.clone().map_or(Pick::None, Pick::Chosen);
+                                self.pick = self.view.choice.clone().map_or(Pick::None, Pick::Chosen);
                             }
                             seq.push(Work::Done { call, outcome: Outcome::Done });
                             then(&mut stack, seq);
@@ -763,7 +726,7 @@ impl Party {
                             let mut seq = Vec::new();
                             if theirs {
                                 seq.push(Work::CancelMatching);
-                                seq.push(if chosen(&self.matching.pick).is_none() { Work::RestartSearch } else { Work::StartMatching { walk: false } });
+                                seq.push(if chosen(&self.pick).is_none() { Work::RestartSearch } else { Work::StartMatching { walk: false } });
                                 seq.push(Work::Changed);
                             }
                             seq.push(Work::Done { call, outcome: Outcome::Done });
@@ -884,26 +847,16 @@ impl Party {
                     Timer::ResumeWindow => stack.push(Work::End { reason: EndReason::Lost, error: Some(PartyError::new("unreachable", "could not resume within 300000 ms")) }),
                     Timer::FirstSample { conn } => stack.push(Work::ResumeFailed { conn, error: PartyError::new("unreachable", "no clock sample within the connect timeout of sending resume") }),
                     Timer::ResolveTimeout { search } => {
-                        let running = matches!(&self.matching.search, Search::Resolving { search: running, .. } if *running == search);
-                        if running {
-                            effects.push(PartyEffect::CancelResolve { search });
-                            effects.push(PartyEffect::Event(PartyEvent::ResolveFailed { timeout: true }));
-                            let at = Moment { now_ms: now, player: self.reads.as_ref().cloned() };
-                            stack.push(Work::Input(PartyInput::Resolved { at, search, answer: Some(Vec::new()) }));
-                        }
+                        let next = self.ids.mint();
+                        let mut fx = Vec::new();
+                        self.matching.step(MatchingEvent::ResolveTimedOut { now_ms: now, search, next }, &mut fx);
+                        stack.push(Work::MatchFx { fx });
                     }
                     Timer::ProbeDeadline { probe } => {
-                        let search = std::mem::replace(&mut self.matching.search, Search::Idle);
-                        match search {
-                            Search::Walking { walk, ranked, probe: running, started_ms } if running == probe => {
-                                effects.push(PartyEffect::CancelProbe { probe });
-                                let walk = walk.answered(ProbeRun { duration_ms: None, took_ms: now - started_ms });
-                                self.matching.candidates = ranked.iter().cloned().zip(walk.deltas().iter().copied()).collect();
-                                self.matching.search = Search::Walking { walk, ranked, probe: 0, started_ms: now };
-                                stack.push(Work::WalkOn);
-                            }
-                            other @ (Search::Idle | Search::Resolving { .. } | Search::Walking { .. }) => self.matching.search = other,
-                        }
+                        let next = self.ids.mint();
+                        let mut fx = Vec::new();
+                        self.matching.step(MatchingEvent::ProbeTimedOut { now_ms: now, probe, next }, &mut fx);
+                        stack.push(Work::MatchFx { fx });
                     }
                 },
                 Work::LinkFx { conn, fx } => {
@@ -1465,9 +1418,9 @@ impl Party {
                     then(&mut stack, vec![Work::ReleaseHold, Work::StopStatus, Work::CancelMatching, Work::ClearMatching]);
                 }
                 Work::ClearMatching => {
-                    self.matching.report = None;
-                    self.matching.pick = Pick::None;
-                    self.matching.candidates = Vec::new();
+                    self.report = None;
+                    self.pick = Pick::None;
+                    self.matching.step(MatchingEvent::Clear, &mut Vec::new());
                     self.status = Status::Off;
                 }
                 Work::NewEpoch => {
@@ -1491,21 +1444,21 @@ impl Party {
                     }
                     self.phase = phase;
                     self.offset_ms = 0;
-                    self.matching.pick = Pick::None;
-                    self.matching.candidates = Vec::new();
+                    self.pick = Pick::None;
+                    self.matching.step(MatchingEvent::Clear, &mut Vec::new());
                     let mut seq = vec![Work::CancelMatching];
                     match (own_file, theirs) {
                         (Some(file), _) => {
-                            self.matching.pick = Pick::Chosen(own_candidate(&file));
-                            self.matching.report = report(MatchState::Matched, Some(0));
+                            self.pick = Pick::Chosen(own_candidate(&file));
+                            self.report = report(MatchState::Matched, Some(0));
                             seq.extend([Work::Unbind, Work::Rebind]);
                         }
                         (None, Some(_)) => {
-                            self.matching.report = report(MatchState::Searching, None);
+                            self.report = report(MatchState::Searching, None);
                             seq.extend([Work::UnbindAndPause, Work::StartMatching { walk: true }]);
                         }
                         (None, None) => {
-                            self.matching.report = None;
+                            self.report = None;
                             seq.push(Work::UnbindAndPause);
                         }
                     }
@@ -1516,67 +1469,60 @@ impl Party {
                     match (self.resolver, media) {
                         (true, Some(media)) => {
                             let search = self.ids.mint();
-                            self.matching.search = Search::Resolving { search, walk };
-                            self.deadlines.set(now, RESOLVE_TIMEOUT_MS, Timer::ResolveTimeout { search });
-                            effects.push(PartyEffect::Resolve { search, media });
+                            let mut fx = Vec::new();
+                            self.matching.step(MatchingEvent::Start { search, media, walk }, &mut fx);
+                            stack.push(Work::MatchFx { fx });
                         }
                         (false, _) | (true, None) => {
-                            self.matching.candidates = Vec::new();
+                            self.matching.step(MatchingEvent::Clear, &mut Vec::new());
                             if walk {
-                                self.matching.report = report(MatchState::Unavailable, None);
+                                self.report = report(MatchState::Unavailable, None);
                             }
                         }
                     }
                 }
                 Work::RestartSearch => {
-                    self.matching.pick = Pick::None;
-                    self.matching.candidates = Vec::new();
-                    self.matching.report = report(MatchState::Searching, None);
+                    self.pick = Pick::None;
+                    self.matching.step(MatchingEvent::Clear, &mut Vec::new());
+                    self.report = report(MatchState::Searching, None);
                     stack.push(Work::StartMatching { walk: true });
                 }
                 Work::CancelMatching => {
-                    match std::mem::replace(&mut self.matching.search, Search::Idle) {
-                        Search::Resolving { search, .. } => {
-                            self.deadlines.cancel(Timer::ResolveTimeout { search });
-                            effects.push(PartyEffect::CancelResolve { search });
-                        }
-                        Search::Walking { probe, .. } if probe != 0 => {
-                            self.deadlines.cancel(Timer::ProbeDeadline { probe });
-                            effects.push(PartyEffect::CancelProbe { probe });
-                        }
-                        Search::Walking { .. } | Search::Idle => {}
-                    }
-                    if let Choosing::Probing { probe, call, .. } = std::mem::replace(&mut self.matching.choosing, Choosing::Idle) {
-                        effects.push(PartyEffect::CancelProbe { probe });
-                        effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(false) });
-                    }
+                    let mut fx = Vec::new();
+                    self.matching.step(MatchingEvent::Cancel, &mut fx);
+                    stack.push(Work::MatchFx { fx });
                 }
-                Work::WalkOn => {
-                    let search = std::mem::replace(&mut self.matching.search, Search::Idle);
-                    match search {
-                        Search::Walking { walk, ranked, .. } => match walk.progress() {
-                            Progress::Probing { index, deadline_ms } => {
-                                let probe = self.ids.mint();
-                                effects.push(PartyEffect::Probe { probe, candidate: ranked.get(index).map(|candidate| candidate.id.clone()).unwrap_or_default() });
-                                self.deadlines.set(now, deadline_ms.max(0) + 1, Timer::ProbeDeadline { probe });
-                                self.matching.search = Search::Walking { walk, ranked, probe, started_ms: now };
-                            }
-                            Progress::Done(outcome) => stack.push(Work::WalkDone { outcome, ranked }),
-                        },
-                        other @ (Search::Idle | Search::Resolving { .. }) => self.matching.search = other,
+                Work::MatchFx { fx } => {
+                    let mut seq = Vec::new();
+                    for effect in fx {
+                        match effect {
+                            MatchingEffect::Resolve { search, media } => effects.push(PartyEffect::Resolve { search, media }),
+                            MatchingEffect::CancelResolve { search } => effects.push(PartyEffect::CancelResolve { search }),
+                            MatchingEffect::ArmResolve { search } => self.deadlines.set(now, RESOLVE_TIMEOUT_MS, Timer::ResolveTimeout { search }),
+                            MatchingEffect::DisarmResolve { search } => self.deadlines.cancel(Timer::ResolveTimeout { search }),
+                            MatchingEffect::Probe { probe, candidate } => effects.push(PartyEffect::Probe { probe, candidate }),
+                            MatchingEffect::CancelProbe { probe } => effects.push(PartyEffect::CancelProbe { probe }),
+                            MatchingEffect::ArmProbe { probe, delay_ms } => self.deadlines.set(now, delay_ms, Timer::ProbeDeadline { probe }),
+                            MatchingEffect::DisarmProbe { probe } => self.deadlines.cancel(Timer::ProbeDeadline { probe }),
+                            MatchingEffect::ResolveFailed { timeout } => effects.push(PartyEffect::Event(PartyEvent::ResolveFailed { timeout })),
+                            MatchingEffect::Walked { outcome, ranked } => seq.push(Work::WalkDone { outcome, ranked }),
+                            MatchingEffect::Chosen { call, candidate, duration_ms } => seq.push(Work::ChooseWith { call, candidate, duration_ms }),
+                            MatchingEffect::Refused { call } => effects.push(PartyEffect::Done { call, outcome: Outcome::Answer(false) }),
+                        }
                     }
+                    then(&mut stack, seq);
                 }
                 Work::WalkDone { outcome, ranked } => {
                     match outcome {
                         WalkOutcome::Matched { index, delta_ms } => {
-                            self.matching.pick = ranked.get(index).cloned().map_or(Pick::None, Pick::Chosen);
-                            self.matching.report = report(MatchState::Matched, Some(delta_ms));
+                            self.pick = ranked.get(index).cloned().map_or(Pick::None, Pick::Chosen);
+                            self.report = report(MatchState::Matched, Some(delta_ms));
                         }
                         WalkOutcome::Mismatch { index, delta_ms } => {
-                            self.matching.pick = ranked.get(index).cloned().map_or(Pick::None, |candidate| Pick::Offered { candidate, delta_ms });
-                            self.matching.report = report(MatchState::Searching, Some(delta_ms));
+                            self.pick = ranked.get(index).cloned().map_or(Pick::None, |candidate| Pick::Offered { candidate, delta_ms });
+                            self.report = report(MatchState::Searching, Some(delta_ms));
                         }
-                        WalkOutcome::Unavailable => self.matching.report = report(MatchState::Unavailable, None),
+                        WalkOutcome::Unavailable => self.report = report(MatchState::Unavailable, None),
                     }
                     then(&mut stack, vec![Work::Rebind, Work::Changed, Work::Step]);
                 }
@@ -1592,11 +1538,11 @@ impl Party {
                     }
                 }
                 Work::Chose { candidate, report } => {
-                    self.matching.pick = Pick::Chosen(candidate);
-                    self.matching.report = report;
+                    self.pick = Pick::Chosen(candidate);
+                    self.report = report;
                 }
                 Work::Rebind => {
-                    let wanted = bindable(&self.attached, &self.phase, &self.matching);
+                    let wanted = bindable(&self.attached, &self.phase, self.report, &self.pick);
                     let bound = matches!(self.binding, Binding::Bound { .. });
                     if wanted && !bound {
                         stack.push(Work::Bind);
@@ -1776,7 +1722,7 @@ impl Party {
                         }
                     }
                     let relay_now_ms = clock_of(&self.links, &self.phase).map(|best| now + best.offset_ms);
-                    self.player = compute_player(&self.phase, &self.matching, &self.attached, self.binding, self.reads.as_ref(), &self.lanes, relay_now_ms, self.offset_ms);
+                    self.player = compute_player(&self.phase, self.report, &self.attached, self.binding, self.reads.as_ref(), &self.lanes, relay_now_ms, self.offset_ms);
                 }
                 Work::Changed => then(&mut stack, vec![Work::RefreshPlayer, Work::QueueStatus { force: false }]),
                 Work::QueueStatus { force } => {
@@ -1785,7 +1731,7 @@ impl Party {
                     }
                     let Status::Live { sent, force: forced } = std::mem::replace(&mut self.status, Status::Off) else { continue };
                     let force = forced || force;
-                    let values = StatusValues { epoch: self.phase.seat().map_or(0, |seat| seat.epoch), player: self.player, report: self.matching.report, offset_ms: self.offset_ms };
+                    let values = StatusValues { epoch: self.phase.seat().map_or(0, |seat| seat.epoch), player: self.player, report: self.report, offset_ms: self.offset_ms };
                     let unchanged = sent.as_ref().is_some_and(|(last, _)| *last == values);
                     let new_epoch = sent.as_ref().is_some_and(|(last, _)| last.epoch != values.epoch);
                     let wait = sent.as_ref().map_or(i64::MIN, |(_, at)| at + STATUS_SPACING_MS - now);
@@ -1804,7 +1750,7 @@ impl Party {
                 Work::SendStatus => {
                     let Some(conn) = member_conn(&self.phase) else { continue };
                     self.deadlines.cancel(Timer::StatusSpacing);
-                    let values = StatusValues { epoch: self.phase.seat().map_or(0, |seat| seat.epoch), player: self.player, report: self.matching.report, offset_ms: self.offset_ms };
+                    let values = StatusValues { epoch: self.phase.seat().map_or(0, |seat| seat.epoch), player: self.player, report: self.report, offset_ms: self.offset_ms };
                     let rtt_ms = self.links.get(&conn).and_then(Link::best).map(|best| best.rtt_ms);
                     let message = Outgoing::Status { epoch: values.epoch, player: values.player, report: values.report, offset_ms: values.offset_ms, rtt_ms };
                     effects.push(PartyEffect::Send { conn, text: wire(&message) });
@@ -1878,6 +1824,6 @@ impl Party {
         }
         let kept = self.phase.seat().map(|seat| seat.conn);
         self.links.retain(|conn, link| link.is_open() || link.state() == LinkState::Opening || Some(*conn) == kept);
-        self.view = build_view(&self.phase, &self.matching, &self.links, self.offset_ms, self.player);
+        self.view = build_view(&self.phase, self.report, &self.pick, self.matching.candidates(), &self.links, self.offset_ms, self.player);
     }
 }
