@@ -253,9 +253,21 @@ fn a_zap_key_runs_the_debounce_and_the_app_answers_the_tune() {
     let publish = |app: &mut App| app.runtime.bridge(&mut app.bridge).publish_playback(&app.player.session, true, None);
     let zap = |app: &App| crate::app::bridge::player(&app.pages).expect("the player page is mounted").zap().clone();
     publish(&mut app);
-    let keys = super::script_key(Key::Up, Tick { ms: now + 16, dt_us: 16_000 });
-    step(&mut app, &mut now, keys);
-    assert!(matches!(zap(&app), Zap::Pending { .. }), "the press opens a window: {:?}", zap(&app));
+    let dpad_up = super::script_key(Key::Up, Tick { ms: now + 16, dt_us: 16_000 });
+    step(&mut app, &mut now, dpad_up);
+    assert!(zap(&app).is_idle(), "D-pad Up raises the banner without starting a zap: {:?}", zap(&app));
+    let ch_up = [plx_machine::machine::Edge::Down, plx_machine::machine::Edge::Up]
+        .into_iter()
+        .map(|edge| InputEvent {
+            at: Tick { ms: now + 16, dt_us: 16_000 },
+            source: plx_machine::machine::Source::Sdl,
+            kind: plx_machine::machine::InputKind::Key {
+                key: Key::Other, sym: 0, wcode: plx_ui::consts::WCODE_CH_UP_REMOTE, edge, at_edge: false,
+            },
+        })
+        .collect();
+    step(&mut app, &mut now, ch_up);
+    assert!(matches!(zap(&app), Zap::Pending { .. }), "CH+ opens a zap window: {:?}", zap(&app));
     // the window closes; the app takes the tune (or refuses it) and the page is told either way
     for _ in 0..(plx_screens::player::zap::DEBOUNCE_MS / 16 + 4) {
         publish(&mut app);
