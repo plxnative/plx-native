@@ -304,5 +304,10 @@
   "browse.detail.mark_episode_watched": "Marca l'episodi com a vist",
   "browse.detail.mark_episode_unwatched": "Marca l'episodi com a no vist",
   "browse.detail.minutes_left": "Queden {minutes} min",
-  "browse.server_security.notice": "Actualitzeu el servidor Plex {name} per seguretat."
+  "browse.server_security.notice": "Actualitzeu el servidor Plex {name} per seguretat.",
+  "browse.livetv.channel_count": {
+    "one": "{count} canal",
+    "many": "{count} canals",
+    "other": "{count} canals"
+  }
 }

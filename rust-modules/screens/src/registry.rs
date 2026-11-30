@@ -1680,6 +1680,8 @@ pub trait MetadataLike: AppLike + Sized {
 pub trait HomeLike: AppLike<Memory = PageMemory> + ScreenInputsLike + Sized {
     fn clock_facts<'a>(cx: &Cx<'a, Self>) -> Option<&'a plx_plex::plex::ClockFacts>;
     fn hubs<'a>(cx: &Cx<'a, Self>) -> plx_data::pms::HubsView<'a>;
+    fn home_livetv<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::livetv::LiveTvView<'a>> { None }
+    fn home_wall(_cx: &Cx<'_, Self>) -> Option<plx_ui::fmt::Wall> { None }
 }
 
 /// A host publishing the Live TV store's retained view for this frame.

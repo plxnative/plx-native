@@ -35,16 +35,26 @@ pub enum Level {
 pub enum SrcTarget {
     /// browse (Browse level) or favourite (OnHome level) this section
     Library(usize),
+    /// toggle Live TV on Home and in the top bar (OnHome level only)
+    LiveTv,
     Recheck,
+}
+
+/// Live TV's state for [`form_with_live_tv`] at [`Level::OnHome`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveTvToggle {
+    pub pinned: bool,
+    pub channels: usize,
 }
 
 /// The hand-assigned focus key of each row: a library's key is its directory section index (the
 /// section, not the row's position in a group-ordered list, so a server's libraries landing later
-/// moves no other row's key); the roster refresh sits far above any section index.
+/// moves no other row's key); Live TV and the roster refresh sit far above any section index.
 impl FormId for SrcTarget {
     fn key(&self) -> RowKey {
         RowKey(match self {
             SrcTarget::Library(section) => *section as u32,
+            SrcTarget::LiveTv => 0x0100_0001,
             SrcTarget::Recheck => 0x0100_0000,
         })
     }
@@ -218,6 +228,17 @@ pub fn form(
     rows: &[plx_data::browse::SrcRow],
     tail: Tail,
 ) -> SrcForm {
+    form_with_live_tv(level, groups, rows, None, tail)
+}
+
+/// [`form`] with an optional Live TV toggle row at [`Level::OnHome`].
+pub fn form_with_live_tv(
+    level: Level,
+    groups: &[plx_data::browse::SrcGroup],
+    rows: &[plx_data::browse::SrcRow],
+    live_tv: Option<LiveTvToggle>,
+    tail: Tail,
+) -> SrcForm {
     let mut out: Vec<FormSection<SrcTarget, SrcTarget, Infallible>> = Vec::new();
     for (gi, g) in groups.iter().enumerate() {
         let mine = rows.iter().filter(|r| r.src == gi);
@@ -274,6 +295,15 @@ pub fn form(
             sec = sec.item(target, kind, target, row);
         }
         out.push(sec);
+    }
+    if level == Level::OnHome {
+        if let Some(lt) = live_tv {
+            let row = Row::new(plx_os::i18n::msg::browse_home_live_tv())
+                .server_label()
+                .toggle(lt.pinned)
+                .detail(plx_os::i18n::msg::browse_livetv_channel_count(lt.channels as i64));
+            out.push(FormSection::new("").item(SrcTarget::LiveTv, RowKind::Toggle, SrcTarget::LiveTv, row));
+        }
     }
     // …and the one row that is not a library, last, under a separator. It rides BOTH levels, which
     // is what keeps their row counts — and therefore the panel's height — identical.

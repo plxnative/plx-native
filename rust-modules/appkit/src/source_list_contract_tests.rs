@@ -117,3 +117,21 @@ fn the_separator_before_recheck_is_inert_and_recheck_is_the_last_focusable_row()
     assert_eq!(built.step_key(SrcTarget::Library(2).key(), 1), Some(SrcTarget::Recheck.key()),
         "a step from the last library lands on Recheck, not on the separator");
 }
+
+#[test]
+fn live_tv_toggle_appears_only_on_home_with_distinct_key() {
+    let (groups, rows) = two_sources();
+    let lt = LiveTvToggle { pinned: false, channels: 12 };
+
+    let mut on_home = FormTable::<SrcTarget, SrcTarget, Infallible>::new(plx_ui::table_screen::BAND_BASE);
+    on_home.set(form_with_live_tv(Level::OnHome, &groups, &rows, Some(lt), Tail::Recheck), None);
+    let live_idx = on_home.index_of(&SrcTarget::LiveTv).expect("Live TV row on Home");
+    let recheck_idx = on_home.index_of(&SrcTarget::Recheck).expect("Recheck after Live TV");
+    assert!(live_idx < recheck_idx, "Live TV sits before Recheck");
+    assert_ne!(SrcTarget::LiveTv.key(), SrcTarget::Recheck.key());
+    assert_ne!(SrcTarget::LiveTv.key(), SrcTarget::Library(0).key());
+
+    let mut browse = FormTable::<SrcTarget, SrcTarget, Infallible>::new(plx_ui::table_screen::BAND_BASE);
+    browse.set(form_with_live_tv(Level::Browse, &groups, &rows, Some(lt), Tail::None), None);
+    assert!(browse.index_of(&SrcTarget::LiveTv).is_none(), "Browse level carries no Live TV toggle");
+}

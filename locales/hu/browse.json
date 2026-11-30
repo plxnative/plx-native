@@ -292,5 +292,9 @@
   "browse.detail.mark_episode_watched": "Epizód megjelölése megnézettként",
   "browse.detail.mark_episode_unwatched": "Epizód megjelölése nem megnézettként",
   "browse.detail.minutes_left": "{minutes} perc van hátra",
-  "browse.server_security.notice": "Biztonsági frissítés szükséges: frissítse a(z) {name} Plex-kiszolgálót."
+  "browse.server_security.notice": "Biztonsági frissítés szükséges: frissítse a(z) {name} Plex-kiszolgálót.",
+  "browse.livetv.channel_count": {
+    "one": "{count} csatorna",
+    "other": "{count} csatorna"
+  }
 }

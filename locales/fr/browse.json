@@ -304,5 +304,10 @@
   "browse.detail.mark_episode_watched": "Marquer l’épisode comme vu",
   "browse.detail.mark_episode_unwatched": "Marquer l’épisode comme non vu",
   "browse.detail.minutes_left": "{minutes} min restantes",
-  "browse.server_security.notice": "Mettez à jour le serveur Plex {name} pour votre sécurité."
+  "browse.server_security.notice": "Mettez à jour le serveur Plex {name} pour votre sécurité.",
+  "browse.livetv.channel_count": {
+    "one": "{count} chaîne",
+    "many": "{count} chaînes",
+    "other": "{count} chaînes"
+  }
 }
