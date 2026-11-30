@@ -1225,7 +1225,7 @@ impl Party {
                         seq.push(Work::SendText { conn, text: wire(&Outgoing::SetMedia { media: file.media, position_ms: Some(file.position_ms) }) });
                     }
                     seq.push(Work::RefreshIfDue);
-                    seq.extend(buffered.into_iter().map(|message| Work::Receive { message }));
+                    seq.extend(buffered.into_iter().map(|message| Work::Routed { conn, received: Received::Message(message) }));
                     seq.push(Work::Step);
                     if let Some((call, outcome)) = done {
                         seq.push(Work::Done { call, outcome });

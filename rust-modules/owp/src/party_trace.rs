@@ -1295,6 +1295,20 @@ fn the_host_errors_reach_resolve_failed_and_play_blocked_unchanged() {
 }
 
 #[test]
+fn a_replayed_message_after_the_party_ended_is_dropped() {
+    let (mut driver, resume, now, ping) = sampling();
+    let mut effects = Vec::new();
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(r#"{"type":"closed","reason":"kicked"}"#.to_owned()) }, &mut effects);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(now), conn: resume, event: NetEvent::Text(r#"{"type":"error","code":"rate_limited","message":"slow down","re":null}"#.to_owned()) }, &mut effects);
+    effects.clear();
+    let pong = format!(r#"{{"type":"pong","id":{ping},"serverTime":1000000}}"#);
+    driver.party.step(&driver.relays, PartyInput::Net { at: at(now + 10), conn: resume, event: NetEvent::Text(pong) }, &mut effects);
+    let events: Vec<&PartyEvent> = effects.iter().filter_map(|effect| if let PartyEffect::Event(event) = effect { Some(event) } else { None }).collect();
+    assert!(events.iter().any(|event| matches!(event, PartyEvent::Ended { reason: crate::party::EndReason::Kicked, .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, PartyEvent::Error { .. })), "an error replayed after the end: {events:?}");
+}
+
+#[test]
 fn every_party_trace_passes() {
     let cases = traces();
     let failed: Vec<String> = cases

@@ -84,7 +84,7 @@ The host's errors cross unchanged (SDK.md §9.2, §15): `ResolveFailed` carries 
   `leave` and a close, and an `error` answer only a close. Without an answer it closes at its 10 s answer
   timeout.
 - A resume answered with `joined` keeps the relay's `room`, `error` and `closed` messages until its first
-  clock sample, and replays them once it switches (SDK.md §14). It keeps at most `MAX_RESUME_BUFFER`, 256:
+  clock sample, and replays them once it switches (SDK.md §14), until one of them ends the party. It keeps at most `MAX_RESUME_BUFFER`, 256:
   one more fails that attempt, which closes its connection and schedules the next one.
 
 ## Time
