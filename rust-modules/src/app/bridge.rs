@@ -102,11 +102,13 @@ struct BrowseContext {
 }
 
 impl BrowseContext {
-    fn capture(
-        stores: &plx_data::stores::Stores,
-        live_tv_channels: usize,
-        live_tv_source: Option<plx_plex::plex::ServerId>,
-    ) -> Self {
+    fn capture(stores: &plx_data::stores::Stores, feed_enabled: bool) -> Self {
+        let (live_tv_channels, live_tv_source) = if feed_enabled {
+            let live = stores.livetv_view();
+            (live.channels.len(), live.single_server())
+        } else {
+            (0, None)
+        };
         let tenure = plx_plex::plex::session::tenure();
         stores.browse.borrow().observe_pin_write();
         Self {
@@ -2723,13 +2725,7 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
     /// and the registry is read AFTER, so a saved write is never paired with a session from before it.
     /// The two lines must not swap, and the `Arc` is never kept across Bridge calls.
     fn browse_session(&self) -> BrowseContext {
-        let (live_tv_channels, live_tv_source) = if self.retained.screen_inputs.backends.feed {
-            let live = self.stores.livetv_view();
-            (live.channels.len(), live.single_server())
-        } else {
-            (0, None)
-        };
-        BrowseContext::capture(&self.stores, live_tv_channels, live_tv_source)
+        BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed)
     }
 
     /// The profile the Session owner has seated, as the scope counter it allocated and published
@@ -3193,7 +3189,7 @@ impl Bridge<'_> {
                     if outcome.changed {
                         fx.invalidate(plx_machine::present::Provenance::Landing(to));
                         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                        let context = self.browse_session();
+                        let context = BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed);
                         self.stores.browse.borrow_mut().capture_directory(&mut self.retained.directory, &context.input(&self.retained.client_keys));
                     }
                     return Self::carry(&mut self.retained.endpoint_carry, endpoints);
@@ -3209,7 +3205,7 @@ impl Bridge<'_> {
                 }
                 AppMsg::StoreWork(plx_data::stores::StoreWork::BrowseDiscovery) => {
                     super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                    let context = self.browse_session();
+                    let context = BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed);
                     self.stores.browse_controlled_discover(&context.input(&self.retained.client_keys));
                     Self::admit_home_jobs(&mut self.stores, &mut self.store_runner, io, StoreId::Browse);
                     return Handled::Yes;
