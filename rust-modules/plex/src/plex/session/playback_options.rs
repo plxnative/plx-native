@@ -67,6 +67,29 @@ impl UriEngine {
     }
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiverAudio {
+    #[default]
+    Off,
+    DtsCore,
+    Hbr,
+    Both,
+}
+
+impl ReceiverAudio {
+    pub const LADDER: [Self; 4] = [Self::Off, Self::DtsCore, Self::Hbr, Self::Both];
+
+    pub fn from_index(i: u8) -> Self {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 { self as u8 }
+    pub fn is_default(&self) -> bool { *self == Self::Off }
+    pub fn dts_core(self) -> bool { matches!(self, Self::DtsCore | Self::Both) }
+    pub fn hbr(self) -> bool { matches!(self, Self::Hbr | Self::Both) }
+}
+
 /// Whether Dolby Vision is declared when the TV reports support, or never — one per profile, like
 /// [`InstantDpadSeeking`]. `Off` sends no Dolby Vision node, so a stream with a cross-compatible
 /// base layer (Profile 8.1) plays that layer, and one without (Profile 5) is refused direct play
@@ -115,7 +138,7 @@ impl DolbyVisionMode {
 mod tests {
     use super::*;
     use crate::plex::session::{effective, own_prefs, put_own, DolbyVisionModePref,
-        InstantDpadSeekingPref, Preferences, ProfilePrefs, UriEnginePref};
+        InstantDpadSeekingPref, Preferences, ProfilePrefs, ReceiverAudioPref, UriEnginePref};
 
     #[test]
     fn instant_dpad_seeking_is_defaulted_and_scoped_per_profile() {
@@ -134,6 +157,18 @@ mod tests {
         }
         let encoded = serde_json::to_string(&records[0].prefs).unwrap();
         assert_eq!(serde_json::from_str::<ProfilePrefs>(&encoded).unwrap(), records[0].prefs);
+    }
+
+    #[test]
+    fn receiver_audio_is_opt_in_for_each_profile() {
+        let prefs = Preferences::default();
+        assert_eq!(prefs.receiver_audio, ReceiverAudio::Off);
+        assert!(!ReceiverAudio::DtsCore.hbr());
+        assert!(!ReceiverAudio::Hbr.dts_core());
+        let mut records = Vec::new();
+        assert!(put_own::<ReceiverAudioPref>(&mut records, "alice", "account", ReceiverAudio::Both));
+        assert_eq!(effective::<ReceiverAudioPref>(&prefs, own_prefs(&records, "alice", "account")), ReceiverAudio::Both);
+        assert_eq!(effective::<ReceiverAudioPref>(&prefs, own_prefs(&records, "bob", "account")), ReceiverAudio::Off);
     }
 
     #[test]

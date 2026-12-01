@@ -252,6 +252,8 @@ pub use plx_playback_contract::readout::PlaybackState;
 pub struct Shared {
     /// Synchronized lifecycle/provenance for callbacks from the current native `Load`.
     native_session: NativeGate,
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    pub(crate) receiver_carrier: std::sync::Mutex<std::sync::Weak<crate::receiver_carrier::State>>,
     // library callback thread (K) -> main (M)
     pub playpos_ns: AtomicI64, // g_playpos_ns
     /// Last content position from a native type=0 callback. Unlike playpos_ns, seek and HUD
@@ -708,6 +710,8 @@ impl Shared {
     pub const fn new() -> Self {
         Shared {
             native_session: NativeGate::new(),
+            #[cfg(all(target_os = "linux", target_arch = "arm"))]
+            receiver_carrier: std::sync::Mutex::new(std::sync::Weak::new()),
             dg_stage: AtomicU8::new(0),
             dg_cb_count: AtomicU32::new(0),
             dg_pos_ticks: AtomicU32::new(0),

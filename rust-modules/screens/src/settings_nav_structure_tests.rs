@@ -121,11 +121,11 @@ fn every_playback_field_pushes_its_picker() {
     let _sess = seated_scratch_session("nav-structure-playback");
     let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::Playback, None);
     assert_eq!(items.iter().map(|(_, d)| *d).collect::<Vec<_>>(),
-        [SettingsPage::Picker(PickerKind::Quality), SettingsPage::Picker(PickerKind::DirectPlay), SettingsPage::Picker(PickerKind::DolbyVision), SettingsPage::Picker(PickerKind::UriEngine),
+        [SettingsPage::Picker(PickerKind::Quality), SettingsPage::Picker(PickerKind::DirectPlay), SettingsPage::Picker(PickerKind::DolbyVision), SettingsPage::Picker(PickerKind::UriEngine), SettingsPage::Picker(PickerKind::ReceiverAudio),
          SettingsPage::Picker(PickerKind::SkipInterval), SettingsPage::Picker(PickerKind::InstantDpadSeeking), SettingsPage::Picker(PickerKind::HdrOverlay),
          SettingsPage::PlayerHud,
          SettingsPage::Picker(PickerKind::NextEpisode), SettingsPage::Picker(PickerKind::DeckPress)],
-        "Video: quality, direct play, Dolby Vision, playback engine. Player: skip interval, D-pad seeking, HDR overlay, the HUD page. Up next: next episode, continue watching");
+        "Video: quality, direct play, Dolby Vision, playback engine, receiver audio. Player: skip interval, D-pad seeking, HDR overlay, the HUD page. Up next: next episode, continue watching");
     assert_every_nav_item_pushes_exactly_its_dest("playback", &items, &|| consent_opened(SettingsPage::Playback));
 }
 
@@ -383,6 +383,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         subtitle_tone: ses::SubtitleTone::LADDER.last().copied(), hdr_overlay_brightness: ses::HdrOverlayBrightness::LADDER.last().copied(),
         next_episode_mode: ses::NextEpisodeMode::LADDER.last().copied(), deck_press: ses::DeckPress::LADDER.last().copied(),
         skip_interval: ses::SkipInterval::LADDER.last().copied(), instant_dpad_seeking: ses::InstantDpadSeeking::LADDER.last().copied(),
+        receiver_audio: Some(ses::ReceiverAudio::Both),
         uri_engine: ses::UriEngine::LADDER.last().copied(), dolby_vision_mode: ses::DolbyVisionMode::LADDER.last().copied(),
         ..Default::default()
     };
@@ -398,11 +399,12 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         PickerKind::SkipInterval => ladder_last(ses::SkipInterval::LADDER.len()),
         PickerKind::InstantDpadSeeking => ladder_last(ses::InstantDpadSeeking::LADDER.len()),
         PickerKind::UriEngine => ladder_last(ses::UriEngine::LADDER.len()),
+        PickerKind::ReceiverAudio => ladder_last(ses::ReceiverAudio::LADDER.len()),
         PickerKind::DolbyVision => ladder_last(ses::DolbyVisionMode::LADDER.len()),
         other => panic!("{other:?} is not a local picker"),
     };
     let playback = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::Playback, None);
-    assert_eq!(playback.len(), 10, "every Playback picker and the Player HUD page are in the table: {playback:?}");
+    assert_eq!(playback.len(), 11, "every Playback picker and the Player HUD page are in the table: {playback:?}");
     assert_eq!(playback.iter().filter(|(_, d)| *d == SettingsPage::PlayerHud).count(), 1, "the Player HUD row is the one that is not a picker");
     for &(row, dest) in playback.iter().filter(|(_, d)| *d != SettingsPage::PlayerHud) {
         let SettingsPage::Picker(kind) = dest else { panic!("a Playback row pushes a picker: {dest:?}") };

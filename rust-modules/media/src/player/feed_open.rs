@@ -97,11 +97,20 @@ impl FeedOpenRequest {
     /// Call only after `prepare_route_start` and the dev source precedence have settled.
     /// Worker tickets are captured alongside the same projection consumed by Load.
     pub fn capture(ps: &route::PlaybackSession, url: String) -> Self {
-        let payload = PayloadFacts::capture(ps);
+        let mut payload = PayloadFacts::capture(ps);
+        let preference = route::receiver_audio();
+        let original = !route::is_transcoding(ps) && !route::preview_request(ps)
+            && plx_os::tv::sound::hbr_supported();
+        let receiver_core = original && preference.dts_core();
+        let receiver_hbr = original && preference.hbr();
+        let audio_codec = route::stream_acodec(ps);
+        let truehd_fallback = receiver_hbr && audio_codec.eq_ignore_ascii_case("truehd");
+        if truehd_fallback && payload.pcm.is_none() {
+            payload.pcm = Some(Ok(route::PcmFormat::STEREO_48K));
+        }
         let feed_payload = payload.to_feed();
         let payload_options = payload_options(&feed_payload);
         let original_dv = original_dv(payload.dovi);
-        let audio_codec = route::stream_acodec(ps);
         let audio_channels = if audio_codec.eq_ignore_ascii_case("opus") {
             let lane = route::opus_lane(ps);
             let kind = if lane.converted { "converted" } else { "copy" };
@@ -132,7 +141,9 @@ impl FeedOpenRequest {
                 path: source.path,
                 video_codec: route::stream_vcodec(ps),
                 audio_codec,
-                pcm_is_lossy: route::stream_pcm_is_lossy(ps),
+                pcm_is_lossy: truehd_fallback || route::stream_pcm_is_lossy(ps),
+                receiver_core,
+                receiver_hbr,
                 audio_channels,
                 feed_payload,
                 payload_options,

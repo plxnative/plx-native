@@ -175,6 +175,7 @@ pub struct Engine {
     /// may not wait on the bus): `pcm_sink_lead_ns` is not final until `settle_pcm_lead` has
     /// taken it from the Load's return, and no audio is fed before.
     pub pcm_lead_pending: bool,
+    pub receiver_carrier: Option<crate::receiver_carrier::SessionCarrier>,
     /// The feed-ahead throttle's reference position, run on between the pipeline's 5 Hz
     /// position reports (see [`FeedPace`]).
     pub feed_pace: FeedPace,

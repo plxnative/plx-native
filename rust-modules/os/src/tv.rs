@@ -67,6 +67,7 @@ pub struct IdentityHooks {
     pub device_files: device::Files,
     pub system_locale: fn() -> LocaleReply,
     pub sound_output: fn() -> sound::Reply,
+    pub active_sound_output: fn() -> sound::Reply,
 }
 
 /// The credential store, and whether this platform keeps one the app may use at all.
@@ -110,6 +111,7 @@ impl IdentityHooks {
         device_files: device::Files::NONE,
         system_locale: || LocaleReply::NoPlatform,
         sound_output: || sound::Reply::NoPlatform,
+        active_sound_output: || sound::Reply::NoPlatform,
     };
 }
 
@@ -185,7 +187,7 @@ mod tests {
     #[test]
     fn the_host_test_services_answer_nothing_and_say_so() {
         let Services {
-            identity: IdentityHooks { probe_device, start_capability_probe, repair_native_video, packet_probe, device_files, system_locale, sound_output },
+            identity: IdentityHooks { probe_device, start_capability_probe, repair_native_video, packet_probe, device_files, system_locale, sound_output, active_sound_output },
             secure: SecureHooks { seal, open, remove, mode },
             system: SystemHooks { go_home, poll_home, deliver_toast },
             storage: StorageHooks { authority },
@@ -215,6 +217,7 @@ mod tests {
         assert!(!(device_files.exists)("/"), "and nothing exists");
         assert!(matches!(system_locale(), LocaleReply::NoPlatform));
         assert!(matches!(sound_output(), sound::Reply::NoPlatform));
+        assert!(matches!(active_sound_output(), sound::Reply::NoPlatform));
 
         let sealed = secure::Sealed {
             backend: secure::Backend::KEYMANAGER3,

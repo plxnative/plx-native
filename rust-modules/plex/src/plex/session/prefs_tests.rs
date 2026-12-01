@@ -112,6 +112,7 @@ fn every_marker_names_its_own_field() {
     check_row::<SkipIntervalPref>(SkipInterval::Seconds30);
     check_row::<InstantDpadSeekingPref>(InstantDpadSeeking::On);
     check_row::<UriEnginePref>(UriEngine::On);
+    check_row::<super::ReceiverAudioPref>(super::ReceiverAudio::Both);
     check_row::<DolbyVisionModePref>(DolbyVisionMode::Off);
     check_row::<super::IntroSkipPref>(super::MarkerSkipMode::Automatic);
     check_row::<super::CreditsSkipPref>(super::MarkerSkipMode::Disabled);
@@ -125,7 +126,7 @@ fn every_marker_names_its_own_field() {
     check_row::<LastHeroBlurPref>(Some([[0.5, 0.25, 0.125]; 4]));
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists exactly these twenty-two `Setting` rows, the six list rows below, the four
+    // The table lists exactly these twenty-three `Setting` rows, the six list rows below, the four
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `RecentChannelsPref`, checked by
     // `recent_channels_tests::the_list_row_names_its_own_field_and_is_account_bound`, `SubtitleOffsetsPref`, checked by
@@ -133,7 +134,7 @@ fn every_marker_names_its_own_field() {
     // `the_version_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 22 + 6 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
+    assert_eq!(DESCRIPTORS.len(), 23 + 6 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
 }
 
 /// The list rows do what `check_row` proves for the `Copy` ones: the marker names its own field
@@ -373,6 +374,7 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("skip_interval", generic()),
         ("instant_dpad_seeking", generic()),
         ("uri_engine", generic()),
+        ("receiver_audio", generic()),
         ("dolby_vision_mode", generic()),
         ("intro_skip", generic()),
         ("credits_skip", generic()),

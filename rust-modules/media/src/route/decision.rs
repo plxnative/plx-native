@@ -11918,6 +11918,7 @@ fn request_play_with_queue(
     }
     PLAY_BUSY.store(true, Ordering::SeqCst);
     let (rk, part, vc, ac) = (request.rk, request.part, request.vcodec, request.acodec);
+    let receiver = receiver_audio();
     let worker = ResolveWorker::enter();
     let spawned = plx_base::task::spawn_off_frame("resolve", move |off| {
         let _worker = worker;
@@ -11936,13 +11937,16 @@ fn request_play_with_queue(
         // catch_unwind OUTSIDE the mailbox write, like `metadata::finish_season_job`: a panicking
         // resolve must still land (as !ok) or PLAY_BUSY latches and the screen wedges on a spinner
         // forever.
+        let direct_play_mode = env.direct_play_mode;
         let plan = std::panic::catch_unwind(|| {
+            let mut env = env;
             if !live_ready || (env.live.is_some() && PLAY_GEN.load(Ordering::SeqCst) != gen) {
-                return Plan { direct_play_mode: env.direct_play_mode, ..Default::default() };
+                return Plan { direct_play_mode, ..Default::default() };
             }
+            receiver_audio_caps(&mut env, receiver);
             build_stream(off, &rk, &part, &vc, &ac, &env)
         })
-            .unwrap_or_else(|_| Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
+            .unwrap_or_else(|_| Plan { direct_play_mode, ..Default::default() });
         let landing = PlayLanding {
             gen,
             trace_generation,
@@ -11982,6 +11986,22 @@ fn request_play_with_queue(
         settle_failed_resolve_spawn(ps);
     }
     spawned
+}
+
+fn receiver_audio_caps(env: &mut ResolveEnv, preference: plx_plex::plex::session::ReceiverAudio) {
+    use plx_os::tv::sound;
+    if preference.is_default() || !env.feed_original_eligible || env.live.is_some() || env.preview
+        || !matches!(env.quality, Quality::Auto | Quality::Original)
+        || env.direct_play_mode != DirectPlayMode::Auto
+        || env.requested_rate_permille != 1000 || !sound::hbr_supported()
+    {
+        return;
+    }
+    let Some(output) = sound::active_output() else { return };
+    let hbr = preference.hbr() && sound::arc_output(&output) && sound::hbr_available();
+    if hbr || (preference.dts_core() && sound::receiver_output(&output)) {
+        env.caps = std::sync::Arc::new(env.caps.as_ref().clone().with_receiver_audio(hbr));
+    }
 }
 
 /// What a play REQUEST clears of the outgoing item's live track selection (the landing installs

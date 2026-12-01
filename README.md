@@ -72,6 +72,25 @@ itself. (In this capture the frame under it was decoded by the simulator.)
   tracks (including image subtitles), Skip Intro, Skip Credits, Up Next with auto-advance, and
   progress reported back to your server.
 
+### Receiver passthrough (experimental)
+
+On webOS 6 with the `liblxa` audio stack, **Settings → Video & playback → Receiver audio passthrough**
+is off by default, per profile. It applies to original files on the Standard playback engine at 1×.
+The PlxNative port is not yet verified on a TV.
+
+- **DTS 5.1 core** sends 48 kHz DTS to a compatible ARC/eARC or optical receiver without root.
+  DTS-HD extensions are not sent in this mode.
+- **High bitrate eARC** sends DTS-HD/DTS:X or TrueHD/Atmos on compatible eARC setups. Set the TV
+  to eARC with digital sound output set to Pass Through and install
+  [earc_route](https://github.com/Mokto/earc_route) separately on the rooted TV. Pass PlxNative's
+  installed app ID to the module's installer so its sandbox can see `/dev/earc_route`. PlxNative
+  does not download, install or ship the module.
+
+The player checks the TV's current output before each Load. If the output is not suitable or the
+HBR lease cannot be opened, it uses the other enabled mode if suitable, or the regular audio path.
+Stop playback before changing the TV's sound output: DTS core bursts are not ordinary PCM and
+must not be played through TV speakers.
+
 ## Will it work on my television?
 
 **It needs webOS 4.0 or newer**, with two tested exceptions: a 2016 set on **webOS 3.4.3** signs

@@ -834,10 +834,16 @@ impl Caps {
     /// [`Caps::app_lossy_in_force`], announced whatever the table says (the app decodes it, so no
     /// decoder row is needed), up to eight channels (the output is stereo; the extensions of DTS-HD are
     /// not read). A codec the policy does not admit leaves the value unchanged.
-    pub fn with_app_lossy_for(mut self, codec: &str) -> Caps {
-        if !self.app_may_decode_lossy(codec) {
-            return self;
-        }
+    pub fn with_app_lossy_for(self, codec: &str) -> Caps {
+        if self.app_may_decode_lossy(codec) { self.with_app_audio_lane(codec) } else { self }
+    }
+
+    pub fn with_receiver_audio(self, hbr: bool) -> Caps {
+        let dts = self.with_app_audio_lane("dts");
+        if hbr { dts.with_app_audio_lane("truehd") } else { dts }
+    }
+
+    fn with_app_audio_lane(mut self, codec: &str) -> Caps {
         let id = audio_codec_id(codec).into_owned();
         if !self.audio_has(&id) {
             self.audio.push(',');
@@ -901,11 +907,11 @@ impl Caps {
     /// with the codec in force (the recovery ladder's last rung) decodes any width.
     pub fn app_decodes_lossy_track(&self, codec: &str, channels: i64, sample_rate: i64, forced: bool) -> bool {
         let id = audio_codec_id(codec);
-        self.app_may_decode_lossy(&id)
-            && audio_track_fits(&id, channels, sample_rate)
+        audio_track_fits(&id, channels, sample_rate)
             && self.app_may_mix_down(channels, forced)
             && (self.app_lossy_in_force.contains(id.as_ref())
-                || (forced && !self.native_audio_track(&id, channels, sample_rate, true)))
+                || (forced && self.app_may_decode_lossy(&id)
+                    && !self.native_audio_track(&id, channels, sample_rate, true)))
     }
 
     /// The width/height upper bound for `vcodec` (PMS's lower-case spelling), per axis the lowest

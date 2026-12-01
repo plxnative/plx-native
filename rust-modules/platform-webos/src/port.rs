@@ -40,6 +40,7 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         device_files: crate::webos::DEVICE_FILES,
         system_locale: crate::webos::system_locale,
         sound_output: crate::webos::sound_output,
+        active_sound_output: crate::webos::active_sound_output,
     },
     secure: plx_os::tv::SecureHooks {
         seal: crate::keymanager::seal,

@@ -614,6 +614,22 @@ pub fn sound_output() -> plx_os::tv::sound::Reply {
 }
 
 #[cfg(not(test))]
+pub fn active_sound_output() -> plx_os::tv::sound::Reply {
+    use plx_os::tv::sound::Reply;
+    match ls2::register().map_err(ls2::Fail::from).and_then(|client| {
+        client.call("luna://com.webos.service.audio/getSoundOutput", "{}", std::time::Duration::from_millis(500))
+    }) {
+        Ok(raw) => Reply::Reply(raw),
+        Err(_) => Reply::Unavailable,
+    }
+}
+
+#[cfg(test)]
+pub fn active_sound_output() -> plx_os::tv::sound::Reply {
+    plx_os::tv::sound::Reply::NoPlatform
+}
+
+#[cfg(not(test))]
 fn launch_home() -> bool {
     let payload = format!("{{\"id\":\"{HOME_APP_ID}\"}}");
     let started = std::time::Instant::now();

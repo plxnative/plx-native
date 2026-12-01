@@ -1263,6 +1263,7 @@ mod prime_livelock_tests {
             audio_stale_dropped: 0,
             pcm_sink_lead_ns: 0,
             pcm_lead_pending: false,
+            receiver_carrier: Default::default(),
             feed_pace: FeedPace::default(),
             seek_base_pts: 0,
             prime_play: true,

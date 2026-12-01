@@ -182,6 +182,8 @@ pub struct OpenStream {
     pub video_codec: String,
     pub audio_codec: String,
     pub pcm_is_lossy: bool,
+    pub receiver_core: bool,
+    pub receiver_hbr: bool,
     pub audio_channels: i64,
     pub feed_payload: PayloadFacts,
     pub payload_options: PayloadOptions,

@@ -368,6 +368,8 @@ pub fn launch_native_open(
     let mut aqv_box: Option<Box<AuQueue>> = None;
     let mut aqa_box: Option<Box<AuQueue>> = None;
     let mut stream_th = None;
+    let mut receiver_load = None;
+    let mut receiver_carrier = None;
     let source;
     // Whether the side subtitle reader will run for this engine run, decided BEFORE the demuxer is
     // spawned: the demuxer reads `side_subs_owner` once, as it opens the stream, and must never
@@ -401,6 +403,17 @@ pub fn launch_native_open(
             // `teardown(true) + start_bufferfeed()` (reload_at / reload_transcode /
             // switch_audio_native), which respawns this thread with the new value.
             let acodec = std::mem::take(&mut open.audio_codec);
+            let receiver = crate::receiver::Request::new(
+                &acodec, open.receiver_core, open.receiver_hbr,
+                shared.applied_rate_permille.load(Ordering::Relaxed),
+                &payload_c,
+            );
+            let selected = receiver.map(|request| {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                receiver_carrier = request.carrier.clone();
+                receiver_load = Some((request, tx));
+                rx
+            });
             let demux_transport = (hooks.demux_transport)();
             let session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
@@ -410,7 +423,26 @@ pub fn launch_native_open(
             // A clock-only reader (a sidecar) reads no subtitle: the demuxer keeps what it enumerates.
             shared.side_subs_owner.store(side_reader.embedded_owner(), Ordering::Release);
             stream_th = plx_base::task::spawn_off_frame_keeping("demux", move |off| {
-                crate::demux(off, origin, path, acodec, demux_transport, session, abr, auto_original, aqp, aqap, hsp)
+                let (aqp, aqap) = (aqp, aqap);
+                let mode = if let Some(rx) = selected {
+                    // Teardown joins demux even if LS2 registration stalled the Load.
+                    loop {
+                        if unsafe { aq::aq_is_aborted(aqp.0) } { return; }
+                        match rx.recv_timeout(std::time::Duration::from_millis(25)) {
+                            Ok(mode) => break mode,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                aq::aq_set_eof(aqp.0);
+                                aq::aq_set_eof(aqap.0);
+                                return;
+                            }
+                        }
+                    }
+                } else {
+                    crate::receiver::Mode::Standard
+                };
+                crate::ff::demux_with_receiver(off, origin, path, acodec, demux_transport,
+                    session, abr, auto_original, aqp, aqap, hsp, mode)
             });
             if stream_th.is_none() {
                 shared.side_subs_owner.store(false, Ordering::Release);
@@ -433,8 +465,23 @@ pub fn launch_native_open(
     let native_epoch = native_start.epoch();
     let receipt = feed.load_receipt(attempt, native_epoch);
     let receipt_token = receipt.token();
+    crate::seek::select_seek_mode_for_load((hooks.sink)());
     let load_thread = hooks.load_thread;
     let load_th = plx_base::task::spawn("media", move || {
+        if let Some((request, tx)) = receiver_load {
+            let carrier = request.carrier.clone();
+            let (mode, payload) = request.select();
+            if tx.send(mode).is_err() {
+                if let Some(carrier) = carrier { carrier.disarm(); }
+            } else if let Some(payload) = payload {
+                let (_, diag) = audio_declaration("eac3", !mode.hbr()).expect("carrier audio is supported");
+                shared.dg_load_a.store(diag, Ordering::Relaxed);
+                crate::seek::set_seek_mode(crate::seek::SeekMode::Reload);
+                plx_base::eventlog::log(&format!("receiver passthrough: {mode:?}"));
+                load_thread(SendPtr(payload.as_ptr() as *mut c_char), native_epoch, Some(receipt), audio_lead);
+                return;
+            }
+        }
         load_thread(payload_ptr, native_epoch, Some(receipt), audio_lead)
     });
     if load_th.is_none() {
@@ -493,6 +540,7 @@ pub fn launch_native_open(
         audio_stale_dropped: 0,
         pcm_sink_lead_ns: lead_at_start,
         pcm_lead_pending: lead_pending,
+        receiver_carrier,
         feed_pace: FeedPace::default(),
         seek_base_pts: 0,
         prime_play: false,
@@ -520,14 +568,6 @@ pub fn launch_native_open(
             (armed >= 0).then_some(armed)
         }),
     };
-    // Select this session's direct-play seek mode (`SeekMode`, seek.rs, whose SCOPE note argues why
-    // it is per session). `feed_stream` can downgrade it to `Reload` mid-session (the pipeline was
-    // unreachable, or LG refused a `Seek`), and that is a fact about the StarfishMediaAPIs object
-    // — which `sf_load` constructs and teardown's `sf_destroy` destructs, once per session — not
-    // about the TV, so it is re-selected here for every session. Placed HERE rather than at the
-    // top of this function on purpose: the `engine_is_live` no-op return above must NOT re-select,
-    // or a stray PLAY landing mid-session would cancel a downgrade that is still needed.
-    crate::seek::select_seek_mode_for_load((hooks.sink)());
     feed.install(eng);
     native_start.commit();
     clock_start.commit();
@@ -1950,8 +1990,24 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         if slice.spent(fed, starved, hooks.feed_clock_us) {
             break;
         }
-        let sink_pts = audio_sink_pts(fp, eng.pcm_sink_lead_ns, shared.applied_rate_permille.load(Ordering::Relaxed));
-        let r = plx_base::diag::spans::span("sfa", || unsafe { (hooks.sink)().feed(mt, data, len as u32, sink_pts, es) });
+        let carrier = eng.receiver_carrier.as_ref().filter(|c| c.active());
+        let lead = if carrier.is_some() { 0 } else { eng.pcm_sink_lead_ns };
+        let sink_pts = audio_sink_pts(fp, lead, shared.applied_rate_permille.load(Ordering::Relaxed));
+        let r = plx_base::diag::spans::span("sfa", || unsafe {
+            if let Some(carrier) = carrier {
+                let Some(serial) = carrier.stage(std::slice::from_raw_parts(data, len as usize)) else {
+                    return b'B' as c_char;
+                };
+                let silent = crate::receiver::SILENT_EAC3;
+                let result = (hooks.sink)().feed(mt, silent.as_ptr(), silent.len() as u32, sink_pts, es);
+                if result as u8 != b'O' {
+                    carrier.reject(serial);
+                }
+                result
+            } else {
+                (hooks.sink)().feed(mt, data, len as u32, sink_pts, es)
+            }
+        });
         // Accepted only — see the video lane's note.
         if (r as u8) == b'O' && fp > eng.max_fed_audio_pts {
             eng.max_fed_audio_pts = fp;

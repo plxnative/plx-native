@@ -6718,13 +6718,26 @@ pub fn demux(
     path: String,
     acodec: String,
     transport: DemuxTransport,
-    mut session: Box<dyn DemuxSession>,
+    session: Box<dyn DemuxSession>,
     abr: Option<Box<dyn plx_playback_contract::adaptive::AdaptiveSession>>,
     auto_original: Option<Box<dyn plx_playback_contract::adaptive::OriginalSession>>,
     aq: SendPtr<AuQueue>,
     aqa: SendPtr<AuQueue>,
     hs: SendPtr<HttpStream>,
 ) {
+    demux_with_receiver(off, origin, path, acodec, transport, session, abr, auto_original,
+        aq, aqa, hs, crate::receiver::Mode::Standard);
+}
+
+pub(crate) fn demux_with_receiver(
+    off: &plx_base::task::OffFrame, origin: Origin, path: String, acodec: String,
+    transport: DemuxTransport, mut session: Box<dyn DemuxSession>,
+    abr: Option<Box<dyn plx_playback_contract::adaptive::AdaptiveSession>>,
+    auto_original: Option<Box<dyn plx_playback_contract::adaptive::OriginalSession>>,
+    aq: SendPtr<AuQueue>, aqa: SendPtr<AuQueue>, hs: SendPtr<HttpStream>,
+    receiver: crate::receiver::Mode,
+) {
+    use crate::receiver::Mode;
     PUSHED_ANY.store(false, Ordering::Relaxed);
     session.media().publish(DemuxEffect::SideAnchor(None));
     // Refuse rather than read a struct whose shape we do not know (see `boot`). EOF must still be
@@ -7077,6 +7090,20 @@ pub fn demux(
                 };
                 // Native DTS: the set's own decoder takes the core. Not when the Load declared the lossy PCM,
                 // which is the app decoding DTS itself (`pcm_dec` below, `Caps::app_decodes_lossy_track`).
+                let mut dts_hbr = crate::receiver::DtsHd::default();
+                let mut mat = crate::receiver::Mat::default();
+                if receiver != Mode::Standard {
+                    let expected: &[u8] = if receiver == Mode::HbrTrueHd { b"truehd" } else { b"dts" };
+                    if ai < 0 || std::ffi::CStr::from_ptr(avcodec_get_name(
+                        (*stream_codecpar(*streams.add(ai as usize))).codec_id
+                    )).to_bytes() != expected {
+                        session.media().record("ff: receiver passthrough source codec did not match the Load");
+                        session.media().publish(DemuxEffect::Failed);
+                        avformat_close_input(&mut fmt);
+                        free_avio(avio);
+                        break;
+                    }
+                }
                 let dts_audio = ai >= 0 && !pcm_lossy() && std::ffi::CStr::from_ptr(avcodec_get_name(
                     (*stream_codecpar(*streams.add(ai as usize))).codec_id
                 )).to_bytes() == b"dts";
@@ -7092,7 +7119,7 @@ pub fn demux(
                 // panel plays the wrong pitch. Not at a speed: that session's Load declares the
                 // speed decoder's own PCM (`engine::app_pcm_for_rate`), `SpeedDecoder` below decodes
                 // it too, and the two must never both decode one stream.
-                let app_decoded = if ai >= 0 {
+                let app_decoded = if ai >= 0 && receiver == Mode::Standard {
                     let name = std::ffi::CStr::from_ptr(avcodec_get_name(
                         (*stream_codecpar(*streams.add(ai as usize))).codec_id
                     )).to_string_lossy();
@@ -7107,7 +7134,7 @@ pub fn demux(
                 // The Load said PCM but this stream has no app decoder (float or 8-bit LPCM under
                 // PMS's `pcm`): refuse it the way an open refusal ends. Fed raw, the TV would play
                 // it as the declared S16/S32 — noise, with no error to recover from.
-                if ai >= 0 && pcm_load_feeds_raw(
+                if ai >= 0 && receiver == Mode::Standard && pcm_load_feeds_raw(
                     pcm_out().is_some(), FEED_AUDIO.load(Ordering::Relaxed), app_decoded.is_some(),
                 ) {
                     let name = std::ffi::CStr::from_ptr(avcodec_get_name(
@@ -7748,6 +7775,38 @@ pub fn demux(
                                 }
                             }
                             rv
+                        } else if receiver != Mode::Standard {
+                            let raw = if (*pkt).data.is_null() || (*pkt).size <= 0 {
+                                &[]
+                            } else {
+                                std::slice::from_raw_parts((*pkt).data, (*pkt).size as usize)
+                            };
+                            let packed = match receiver {
+                                Mode::DtsCore => dts_core_packet(raw)
+                                    .and_then(|core| crate::receiver::dts_iec61937(&core))
+                                    .map(|burst| vec![(pts, burst)]).ok_or(()),
+                                Mode::HbrDts => dts_core_packet(raw).ok_or(())
+                                    .and_then(|core| dts_hbr.push(raw, &core, pts))
+                                    .map(|chunk| chunk.into_iter().collect()),
+                                Mode::HbrTrueHd => mat.au(raw, pts),
+                                Mode::Standard => unreachable!(),
+                            };
+                            let Ok(packed) = packed else {
+                                session.media().record("ff: unsupported or incomplete receiver audio packet");
+                                session.media().publish(DemuxEffect::FailFault(DemuxFault::DtsCoreMissing));
+                                session.media().publish(DemuxEffect::IoFailed);
+                                av_packet_unref(pkt);
+                                break;
+                            };
+                            let mut result = 0;
+                            for (time, chunk) in packed {
+                                result = crate::aq::aq_push_gated(
+                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, time, 1, 2, gate,
+                                    || state.drain_wire(),
+                                );
+                                if result != 0 { break; }
+                            }
+                            result
                         } else if aac_adts.is_some() {
                             // one 7-byte ADTS header so LG's decoder can frame the AAC: added to the raw
                             // frames of Matroska/MP4, not stacked on a transport stream's own (#1084)
