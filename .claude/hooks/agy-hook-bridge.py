@@ -230,8 +230,11 @@ def read_step_content(transcript_path, step_idx):
 def command_failed(error, step_content):
     if isinstance(error, str) and error.strip():
         return True
-    if isinstance(step_content, str) and _EXIT_FAIL_RE.search(step_content):
-        return True
+    if isinstance(step_content, str):
+        match = _CMD_OUTPUT_RE.search(step_content)
+        header = step_content[:match.start()] if match else step_content
+        if _EXIT_FAIL_RE.search(header):
+            return True
     return False
 
 

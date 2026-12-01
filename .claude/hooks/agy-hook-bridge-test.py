@@ -314,11 +314,11 @@ class BridgeTests(unittest.TestCase):
             drained = self._drain_cli(cid)
             self.assertIn("another volume", drained["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-        # 4. Exit 0 command with "No space left on device" in stdout stays silent
+        # 4. Exit 0 command with "No space left on device" (even alongside "Command exited with code 1.") in stdout stays silent
         tr_ok = self.tmp / "transcript-ok.jsonl"
         tr_ok.write_text(json.dumps({
             "step_index": 3,
-            "content": "Created At: x\nCommand exited with code 0.\n\nCommand output:\nNo space left on device\n",
+            "content": "Created At: x\nCommand exited with code 0.\n\nCommand output:\nCommand exited with code 1.\nNo space left on device\n",
         }) + "\n", encoding="utf-8")
         rc, out, _ = run_cli("post-bash", json.dumps({
             "conversationId": "conv-grep",
@@ -404,6 +404,22 @@ class BridgeTests(unittest.TestCase):
         }), self.env)
         self.assertEqual(rc, 0)
         self.assertEqual(self._drain_cli("conv-not-lock"), {})
+
+        # Case D: exit-0 tv-lock.sh whose stdout prints "Command exited with code 1." before HEADS-UP still notifies
+        transcript.write_text(json.dumps({
+            "step_index": 12,
+            "content": "Created At: x\nCommand exited with code 0.\n\nCommand output:\nCommand exited with code 1.\nHEADS-UP: lease ok, lease 10 min\n",
+        }) + "\n", encoding="utf-8")
+        rc, out, _ = run_cli("post-bash", json.dumps({
+            "conversationId": "conv-lock-stdout-code",
+            "cwd": str(self.work_cwd),
+            "transcriptPath": str(transcript),
+            "stepIdx": 12,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "tools/tv-lock.sh acquire --why 'lease ok'"}},
+        }), self.env)
+        self.assertEqual((rc, json.loads(out)), (0, {}))
+        drained = self._drain_cli("conv-lock-stdout-code")
+        self.assertIn("HEADS-UP: lease ok, lease 10 min", drained["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_post_handlers_and_drain_fail_open_on_bad_stdin(self):
         for mode in ("post-edit", "post-bash", "drain"):
