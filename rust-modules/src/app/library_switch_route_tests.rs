@@ -18,6 +18,7 @@ fn store_current(r: &World) -> Option<usize> {
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
         live_tv_channels: 0,
+        live_tv_source: None,
     };
     r.bridge.stores().browse.borrow_mut().capture_directory(&mut snapshot, &input);
     snapshot.view().current()

@@ -278,9 +278,13 @@ impl OnboardScreen {
             self.live_tv_draft = None;
             self.live_tv_touched = false;
         }
+        let live_tv_source = directory
+            .live_tv_source()
+            .and_then(|sid| directory.sources().iter().position(|(s, _)| *s == sid));
         let live_tv = directory.has_live_tv().then(|| source_list::LiveTvToggle {
             pinned: self.live_tv_draft.unwrap_or(directory.live_tv_pinned()),
             channels: directory.live_tv_channels(),
+            source: live_tv_source,
         });
         let form = source_list::form_with_live_tv(Level::OnHome, &groups, &rows, live_tv, Tail::None);
         self.table_gen = gen;
@@ -1564,7 +1568,7 @@ pub(crate) mod tests {
     fn run_commit(browse: &mut BrowseFixture, answers: Vec<(usize, bool)>, client_id: &str) {
         let session = plx_plex::plex::session::Session { client_id: client_id.into(), ..Default::default() };
         browse.stores.browse_run(BrowseCmd::ApplyPins { libs: answers, live_tv: None }, &plx_data::stores::browse::BrowseRosterInput {
-            tenure: 0, keys: &Default::default(), session: &session, visible_generation: 0, settled: true, profile_key: "", live_tv_channels: 0,
+            tenure: 0, keys: &Default::default(), session: &session, visible_generation: 0, settled: true, profile_key: "", live_tv_channels: 0, live_tv_source: None,
         });
     }
 
@@ -2149,8 +2153,10 @@ pub(crate) mod tests {
             let _guard = language_on_this_thread_for_test(language);
             let mut browse = BrowseFixture::new();
             browse.seed_two_sources();
-            let first = OnboardScreen::first_run(EntryId(0), browse.capture());
-            let inside = OnboardScreen::settings(EntryId(0), browse.capture());
+            let _ = browse.capture();
+            let snap = browse.directory.clone().with_live_tv(28, true);
+            let first = OnboardScreen::first_run(EntryId(0), snap.view());
+            let inside = OnboardScreen::settings(EntryId(0), snap.view());
             for (mounting, screen) in [("first run", &first), ("settings", &inside)] {
                 assert!(screen.form.table.n_rows() > 0, "the fixture must put rows in the table");
                 out.extend(screen.form.table.app_fit_failures(frame_w, &format!("{} {mounting}", language.tag())));
@@ -2185,5 +2191,39 @@ pub(crate) mod tests {
         assert!(committed.iter().any(|e| matches!(&e.fx,
             Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs, live_tv: Some(false) })))
             if libs.is_empty())), "first-run commit sends the answered Live TV pin");
+    }
+
+    #[test]
+    fn live_tv_sits_under_its_provider_server_and_remote_server_header_fits() {
+        use plx_data::stores::browse::{DirectorySnapshot, SecKind, SectionView, SourceState, SrcGroup, SrcRow};
+        use plx_plex::plex::probe::Location;
+        use plx_plex::plex::ServerId;
+        let s0 = ServerId::from_raw(1);
+        let s1 = ServerId::from_raw(2);
+        let snap = DirectorySnapshot::fixture_with_sources(
+            1,
+            0,
+            vec![
+                (s0, SrcGroup { name: "Home Server".into(), handle: String::new(), state: SourceState::Reachable, tier: None }),
+                (s1, SrcGroup { name: "SRV-WEST".into(), handle: "friend".into(), state: SourceState::Reachable, tier: Some(Location::Remote) }),
+            ],
+            vec![
+                SectionView { sid: Some(s0), key: 1, kind: SecKind::Movie, row: SrcRow { src: 0, section: 0, title: "Movies".into(), count_line: "66 films".into(), pinned: true, last_pinned: false, current: true } },
+                SectionView { sid: Some(s1), key: 2, kind: SecKind::Movie, row: SrcRow { src: 1, section: 1, title: "Shared Films".into(), count_line: "208 films".into(), pinned: false, last_pinned: false, current: false } },
+            ],
+        )
+        .with_live_tv_from(28, true, s0);
+
+        let screen = OnboardScreen::settings(EntryId(0), snap.view());
+        assert_eq!(screen.form.table.sections.len(), 2, "Live TV attaches to Home Server rather than forming a headerless tail");
+        assert_eq!(screen.form.table.sections[0].header, "Home Server");
+        assert_eq!(screen.form.table.sections[0].rows.len(), 2, "Home Server carries Movies + Live TV");
+        assert_eq!(screen.form.table.sections[0].rows[1].label, plx_os::i18n::msg::browse_home_live_tv());
+        assert_eq!(screen.form.table.sections[1].header, "SRV-WEST");
+        assert_eq!(screen.form.table.sections[1].rows.len(), 1, "remote server carries only its own library");
+
+        let frame_w = RouteLayout::screen().sectioned_table().w;
+        let issues = screen.form.table.fit_report(frame_w, &plx_base::fontcov::advances::ShippedMeasure, plx_ui::fit::HEADROOM);
+        assert!(issues.is_empty(), "expected zero fit issues (including tracked SRV-WEST header): {issues:?}");
     }
 }

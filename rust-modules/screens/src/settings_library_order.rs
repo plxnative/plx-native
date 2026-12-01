@@ -16,13 +16,13 @@
 //! rows' move marks are a function of the mode ([`move_of`]); nothing else keeps a flag.
 //!
 //! **A library is its server's machine id and its section key** ([`LibraryRef`]): the identity the
-//! saved order names it by, which survives a rebuild of the section table (whose indices
-//! ([`LibraryOrderRow::section`]) do not). The mode, the focus, the sentence and the rows' keys all
+//! saved order names it by, which survives a rebuild of the section table (whose indices inside
+//! [`LibraryOrderRow::target`] do not). The mode, the focus, the sentence and the rows' keys all
 //! follow a library by it. A library whose server's machine id is not learned yet has no identity an
 //! order can record ([`LibId::Unnamed`]): it is listed, not pickable, and says why, and a drop's
 //! command leaves it out. **The page lays every order out with the store's own rule**
 //! ([`PageState::laid_out`]): the named order a move leaves is handed to `plx_data::browse`'s
-//! `presented_sections_named`, the call the store makes over the same table in its server order (the
+//! `presented_targets_named`, the call matching the store's `presented_targets` over the same table in its server order (the
 //! publication's [`Published::slots`]), so a row no order names lands right after its default
 //! predecessor. A drop that SENDS an order shows what the store publishes for it (the store keeps
 //! no entry of a library on a present server that the order does not name: the record names, among
@@ -119,8 +119,8 @@ pub(super) fn root_value(directory: DirectoryView<'_>) -> String {
 // ---------------------------------------------------------------------------------------------
 
 /// **A library the saved order can name**: its server's machine id and its section key, the pair a
-/// command carries. Unlike [`LibraryOrderRow::section`] (an index into one table epoch) it is the
-/// same library after the table is rebuilt.
+/// command carries. Unlike the section index inside [`LibraryOrderRow::target`] (an index into one
+/// table epoch) it is the same library after the table is rebuilt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LibraryRef {
     machine_id: String,
@@ -325,8 +325,8 @@ impl PageState {
         self.shown.iter().find(|row| LibraryRef::of(row).as_ref() == Some(lib))
     }
 
-    /// **The shown rows for a named order**, laid out by the store's rule: the libraries of the
-    /// table in the order `presented_sections_named` puts them were `named` recorded, over the table
+    /// **The shown rows for a named order**, laid out by the store's rule: the targets of the
+    /// table in the order `presented_targets_named` puts them were `named` recorded, over the table
     /// the shown rows were read with ([`Published::slots`]). A row no order can name lands where the
     /// store will place it, so the page shows what the store publishes after the drop. `None` when
     /// the rows and the table disagree (the publication moved under the page): the caller leaves the

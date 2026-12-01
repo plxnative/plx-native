@@ -7,10 +7,10 @@ This file is what LG's App Self Checklist rows **26** (general / IR remote), **3
 **39** (LIVE), **40** (unsupported keys) and **45** (playback control keys) cite;
 `docs/lg-self-checklist.md` is the status of those rows, this is the evidence under them.
 
-Status taken 2026-08-26. **Everything below is offline work — read out of the harvested `libSDL2`
-or quoted from a dated earlier session — WITH ONE EXCEPTION: §9's colour-button row was measured on
-the dev set on 2026-08-26**, by pressing all four buttons with the log open. That exception matters
-in both directions: it is the only device-fresh table here, and it is also the row that proves the
+Status taken 2026-08-26 (amended 2026-11-30). **Everything below is offline work — read out of the harvested `libSDL2`
+or quoted from a dated earlier session — WITH TWO DEVICE-MEASURED EXCEPTIONS: §9's colour-button row (2026-08-26)
+and the Magic Remote CH▲/CH▼ rocker (2026-11-30, wcodes 480/481)**, both measured on the dev set with the log open.
+Those exceptions matter in both directions: they are the only device-fresh captures here, and they prove the
 offline method can be *wrong* rather than merely incomplete (the translation table's one answer for
 a colour key, `KEY_GREEN`→504, is a code the real remote never sends). What *was*
 done offline is read out of the television's own harvested `libSDL2`, which is stated where used.
@@ -115,8 +115,8 @@ before `SDL_Init` (§5).
 
 | Code | Field | Where | What it does |
 | --- | --- | --- | --- |
-| `75 \| 1<<30` | `sym` | `page_dir`, Library route only | page the grid up |
-| `78 \| 1<<30` | `sym` | `page_dir`, Library route only | page the grid down |
+| `75 \| 1<<30` | `sym` | `page_dir` | pages Library/Guide grids, zaps up on live TV |
+| `78 \| 1<<30` | `sym` | `page_dir` | pages Library/Guide grids, zaps down on live TV |
 | `300` | `wcode` | `page_dir` | CH▲ (evdev 402 `KEY_CHANNELUP`): pages Library/Guide grids, zaps up on live TV |
 | `301` | `wcode` | `page_dir` | CH▼ (evdev 403 `KEY_CHANNELDOWN`): pages Library/Guide grids, zaps down on live TV |
 | `480` (`0x1e0`) | `wcode` | `page_dir` | Magic Remote CH▲ (evdev 293, device-measured 2026-11-30): pages Library/Guide grids, zaps up on live TV |

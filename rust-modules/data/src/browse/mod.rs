@@ -315,6 +315,7 @@ pub struct BrowseRosterInput<'a> {
     pub settled: bool,
     pub profile_key: &'a str,
     pub live_tv_channels: usize,
+    pub live_tv_source: Option<ServerId>,
 }
 
 impl BrowseRosterInput<'_> {
@@ -1103,6 +1104,7 @@ pub struct BrowseState {
     /// sent it can wait for its answer instead of assuming one.
     pin_commit: PinCommit,
     live_tv_channels: usize,
+    live_tv_source: Option<ServerId>,
     live_tv_pinned: bool,
 }
 
@@ -1150,7 +1152,11 @@ pub struct OrderSlot {
     pub key: i64,
 }
 
-/// **The targets in the order to PRESENT** `slots` (the default order) under `record`.
+/// **The targets in the order to PRESENT** `slots` (the default order) under `record`: plex's own
+/// [`effective`](plx_plex::plex::library_order::effective), so an item the record cannot name falls
+/// right after its default predecessor. The store lays its table out with this, and Settings'
+/// Library order page lays out the order a held item would leave with [`presented_targets_named`],
+/// so what the page shows during a move is what the store publishes after the drop.
 pub fn presented_targets(slots: &[OrderSlot], record: Option<&plx_plex::plex::session::LibraryOrder>) -> Vec<OrderTarget> {
     let libs: Vec<plx_plex::plex::library_order::Lib<'_>> = slots.iter()
         .map(|slot| plx_plex::plex::library_order::Lib { machine_id: &slot.machine_id, key: slot.key }).collect();
@@ -1167,11 +1173,7 @@ pub fn presented_targets_named(slots: &[OrderSlot], named: &[(String, i64)]) -> 
     presented_targets(slots, Some(&record))
 }
 
-/// **The table indices in the order to PRESENT** the libraries of `slots` (the default order) under
-/// `record`: plex's own [`effective`](plx_plex::plex::library_order::effective), so a library the
-/// record cannot name falls right after its default predecessor. The store lays its table out with
-/// this, and Settings' Library order page lays out the order a held library would leave with this
-/// same call, so what the page shows during a move is what the store publishes after the drop.
+/// Library-only filter over [`presented_targets`], returning just the section table indices.
 pub fn presented_sections(slots: &[OrderSlot], record: Option<&plx_plex::plex::session::LibraryOrder>) -> Vec<usize> {
     presented_targets(slots, record).into_iter().filter_map(|target| match target {
         OrderTarget::Section(index) => Some(index),
@@ -1294,6 +1296,7 @@ impl Default for BrowseState {
             pending_pins: None,
             pin_commit: PinCommit::default(),
             live_tv_channels: 0,
+            live_tv_source: None,
             live_tv_pinned: true,
             preference_writes: Default::default(),
             session_generation: 0,
@@ -3031,7 +3034,9 @@ impl BrowseState {
         self.sources = Vec::new();
         self.sections = Vec::new();
         self.states = Vec::new();
-        self.recorded = None;
+        if self.pending_pins.is_none() {
+            self.recorded = None;
+        }
         self.order_record = None;
         self.order_stored = false;
         self.remembered = Vec::new();
@@ -3041,6 +3046,7 @@ impl BrowseState {
         self.left = Vec::new();
         self.retry_cd = 0;
         self.live_tv_channels = 0;
+        self.live_tv_source = None;
         self.live_tv_pinned = true;
         // The read out belonged to the tables just dropped (its answer is epoch-gated and its
         // claim was cleared with the adapter's mailbox), so its record goes with them.
@@ -3068,11 +3074,8 @@ impl BrowseState {
             self.profile_key.push_str(input.profile_key);
         }
         self.session_settled = input.settled;
-        let live_tv_changed = self.live_tv_channels != input.live_tv_channels;
-        if live_tv_changed {
-            self.live_tv_channels = input.live_tv_channels;
-            self.bump_sections_gen();
-        }
+        let live_tv_changed = self.live_tv_channels != input.live_tv_channels
+            || self.live_tv_source != input.live_tv_source;
         let retire_adapter = self.sources.iter().any(|source| !keys.slots().any(|sid| sid == source.sid));
         let mut changed = retire_adapter || current_changed || live_tv_changed;
         // Did any source change SIDE of the household line in this pass? That, and not a changed
@@ -3080,6 +3083,13 @@ impl BrowseState {
         let mut reclassified = false;
         if retire_adapter {
             self.reset_with(|| {});
+        }
+        if live_tv_changed || retire_adapter {
+            self.live_tv_channels = input.live_tv_channels;
+            self.live_tv_source = input.live_tv_source;
+            if live_tv_changed && !retire_adapter {
+                self.bump_sections_gen();
+            }
         }
         let known = self.sources.len();
         for sid in keys.slots() {
@@ -3174,7 +3184,7 @@ impl BrowseState {
         if self.sources.len() != known {
             plx_base::eventlog::log(&format!("browse: roster now {} source(s)", self.sources.len()));
         }
-        if reclassified || session_changed || live_tv_changed {
+        if reclassified || session_changed || live_tv_changed || retire_adapter {
             // **A source changed sides, so the WHOLE pin table is re-resolved** — `pins::resolve`
             // is a whole-table function on purpose (its own doc: the never-empty floor is a
             // question about the table, not about a row), and one source's reclassification moves
@@ -3973,6 +3983,7 @@ fn ensure_sections_with(
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
         live_tv_channels: 0,
+        live_tv_source: None,
     };
     state.sync_roster_owned(&input);
     let cur_sid = keys.current();
@@ -4350,6 +4361,7 @@ pub fn queue_discovery_for_owner_test(
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
         live_tv_channels: 0,
+        live_tv_source: None,
     });
     let si = state.sources.iter().position(|source| source.sid == client.id()).unwrap();
     let what = SrcWhat::Sections(ok.then(Vec::new));

@@ -232,12 +232,13 @@ pub const WCODE_STOP_CD: c_uint = 260;
 pub const WCODE_PLAYPAUSE: c_uint = 261;
 /// evdev 174 `KEY_EXIT` -> 505. LG's checklist item 38 wants the app terminated on this press.
 pub const WCODE_EXIT: c_uint = 505;
-/// **The channel rocker, and since 2026-08-23 the ONLY spelling of it** — evdev 402/403
-/// `KEY_CHANNELUP`/`KEY_CHANNELDOWN` -> **300/301** in the television's own table. The digits
-/// 33/34 used to sit beside these in [`page_dir`], described as the rocker and hedged as "almost
-/// certainly NOT"; the note where they were deleted, a few dozen lines up, is why. The `_KEY`
-/// suffix is evdev's (`KEY_CHANNELUP`) and is kept precisely so these names stay distinct from the
-/// retired pair.
+/// Evdev 402/403 `KEY_CHANNELUP`/`KEY_CHANNELDOWN` -> **300/301** in the television's own table
+/// (no longer the only channel-rocker spelling since 2026-11-30, when the Magic Remote's real
+/// rocker measured as [`WCODE_CH_UP_REMOTE`]/[`WCODE_CH_DOWN_REMOTE`] (480/481) and joined it in
+/// [`page_dir`]). The digits 33/34 used to sit beside these in [`page_dir`], described as the
+/// rocker and hedged as "almost certainly NOT"; the note where they were deleted, a few dozen lines
+/// up, is why. The `_KEY` suffix is evdev's (`KEY_CHANNELUP`) and is kept precisely so these names
+/// stay distinct from the retired pair.
 pub const WCODE_CH_UP_KEY: c_uint = 300;
 pub const WCODE_CH_DOWN_KEY: c_uint = 301;
 /// Magic Remote's real CH▲/CH▼ rocker on this webOS 4.5 set (evdev 293/294, device-measured

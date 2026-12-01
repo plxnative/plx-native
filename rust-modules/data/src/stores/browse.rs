@@ -193,6 +193,7 @@ impl BrowseStore {
         self.run_with_input(cmd, &BrowseRosterInput { tenure: 0,
             keys, session: &session, visible_generation: 0, settled: false, profile_key: "",
             live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -256,6 +257,7 @@ impl BrowseStore {
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
             live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -302,6 +304,7 @@ impl BrowseStore {
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
             live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -340,6 +343,7 @@ impl BrowseStore {
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
             live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -963,6 +967,7 @@ mod contract_tests {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
             live_tv_channels: 0,
+            live_tv_source: None,
         };
         let mut directory = DirectorySnapshot::default();
         // Establish the captured session context before measuring an unchanged idle pass.
@@ -1217,6 +1222,7 @@ mod contract_tests {
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
             live_tv_channels: 0,
+            live_tv_source: None,
         };
         stores.browse_controlled_discover(&input);
         let mut asked = 0;
@@ -1370,7 +1376,7 @@ mod contract_tests {
         let keys = ClientKeys::default();
         let session = plx_plex::plex::session::Session::default();
         let input = BrowseRosterInput { tenure: 0, keys: &keys, session: &session,
-            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0 };
+            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None };
         let ask = |store: &mut BrowseStore, target, work| store.run_with_input_outcome(
             BrowseCmd::Addressed { target, work }, &input);
         let quiet = CommandOutcome { accepted: true, changed: false };

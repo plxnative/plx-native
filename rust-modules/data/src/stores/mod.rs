@@ -197,6 +197,7 @@ impl Stores {
             keys: &Default::default(), session: &Default::default(),
             visible_generation: 0, settled: false, profile_key: "",
             live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 

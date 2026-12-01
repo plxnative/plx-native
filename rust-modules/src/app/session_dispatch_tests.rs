@@ -205,6 +205,7 @@ fn production_bridges_do_not_share_browse_state_or_landings() {
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
         live_tv_channels: 0,
+        live_tv_source: None,
     };
     let _ = first.stores.browse.borrow_mut().pump_with_gate(&first.stores.landgate, &input);
     first.start_store_jobs_of(StoreId::Browse);

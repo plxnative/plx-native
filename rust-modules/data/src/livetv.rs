@@ -80,6 +80,12 @@ pub struct LiveTvView<'a> {
 }
 impl<'a> LiveTvView<'a> {
     pub fn revision(self) -> u32 { self.revision }
+    /// The sole server providing every channel in the lineup, or `None` when the lineup is empty
+    /// or spans more than one server.
+    pub fn single_server(self) -> Option<ServerId> {
+        let first = self.channels.first()?.sid;
+        (first != ServerId::UNSET && self.channels.iter().all(|ch| ch.sid == first)).then_some(first)
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(status: LiveTvStatus, channels: &'a [Channel], tiles: &'a [Arc<PmsMovie>], revision: u32) -> Self {
         Self { status, channels, tiles, recent: &[], recent_tiles: &[], revision }

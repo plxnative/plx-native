@@ -98,10 +98,15 @@ struct BrowseContext {
     settled: bool,
     profile_key: String,
     live_tv_channels: usize,
+    live_tv_source: Option<plx_plex::plex::ServerId>,
 }
 
 impl BrowseContext {
-    fn capture(stores: &plx_data::stores::Stores, live_tv_channels: usize) -> Self {
+    fn capture(
+        stores: &plx_data::stores::Stores,
+        live_tv_channels: usize,
+        live_tv_source: Option<plx_plex::plex::ServerId>,
+    ) -> Self {
         let tenure = plx_plex::plex::session::tenure();
         stores.browse.borrow().observe_pin_write();
         Self {
@@ -111,6 +116,7 @@ impl BrowseContext {
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: plx_plex::plex::session::current_profile_key(),
             live_tv_channels,
+            live_tv_source,
         }
     }
 
@@ -119,6 +125,7 @@ impl BrowseContext {
             keys, session: &self.session, visible_generation: self.visible_generation,
             settled: self.settled, profile_key: &self.profile_key,
             live_tv_channels: self.live_tv_channels,
+            live_tv_source: self.live_tv_source,
         }
     }
 }
@@ -975,7 +982,7 @@ impl BridgeRetained {
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
             keys: &Default::default(), session: &init.persisted,
-            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0,
+            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None,
         });
 
         let (mut runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, shell, init, session_adapter, consent,
@@ -2716,12 +2723,13 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
     /// and the registry is read AFTER, so a saved write is never paired with a session from before it.
     /// The two lines must not swap, and the `Arc` is never kept across Bridge calls.
     fn browse_session(&self) -> BrowseContext {
-        let live_tv_channels = if self.retained.screen_inputs.backends.feed {
-            self.stores.livetv_view().channels.len()
+        let (live_tv_channels, live_tv_source) = if self.retained.screen_inputs.backends.feed {
+            let live = self.stores.livetv_view();
+            (live.channels.len(), live.single_server())
         } else {
-            0
+            (0, None)
         };
-        BrowseContext::capture(&self.stores, live_tv_channels)
+        BrowseContext::capture(&self.stores, live_tv_channels, live_tv_source)
     }
 
     /// The profile the Session owner has seated, as the scope counter it allocated and published
@@ -3185,10 +3193,7 @@ impl Bridge<'_> {
                     if outcome.changed {
                         fx.invalidate(plx_machine::present::Provenance::Landing(to));
                         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                        let live_tv_channels = if self.retained.screen_inputs.backends.feed {
-                            self.stores.livetv_view().channels.len()
-                        } else { 0 };
-                        let context = BrowseContext::capture(&self.stores, live_tv_channels);
+                        let context = self.browse_session();
                         self.stores.browse.borrow_mut().capture_directory(&mut self.retained.directory, &context.input(&self.retained.client_keys));
                     }
                     return Self::carry(&mut self.retained.endpoint_carry, endpoints);
@@ -3204,10 +3209,7 @@ impl Bridge<'_> {
                 }
                 AppMsg::StoreWork(plx_data::stores::StoreWork::BrowseDiscovery) => {
                     super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                    let live_tv_channels = if self.retained.screen_inputs.backends.feed {
-                        self.stores.livetv_view().channels.len()
-                    } else { 0 };
-                    let context = BrowseContext::capture(&self.stores, live_tv_channels);
+                    let context = self.browse_session();
                     self.stores.browse_controlled_discover(&context.input(&self.retained.client_keys));
                     Self::admit_home_jobs(&mut self.stores, &mut self.store_runner, io, StoreId::Browse);
                     return Handled::Yes;

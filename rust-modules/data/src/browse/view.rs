@@ -474,6 +474,7 @@ struct DirectoryData {
     /// section key)` (and Live TV) in presentation and server order while a record is in effect.
     home_order: crate::pms::HomeOrder<Vec<crate::pms::HomeOrderEntry>>,
     live_tv_channels: usize,
+    live_tv_source: Option<ServerId>,
     live_tv_pinned: bool,
 }
 
@@ -490,6 +491,7 @@ impl Default for DirectoryData {
             order_state: super::OrderState::default(),
             home_order: crate::pms::HomeOrder::default(),
             live_tv_channels: 0,
+            live_tv_source: None,
             live_tv_pinned: true,
         }
     }
@@ -663,6 +665,7 @@ impl DirectorySnapshot {
                 order_state: state.order_state(),
                 home_order: state.home_order(),
                 live_tv_channels: state.live_tv_channels,
+                live_tv_source: state.live_tv_source,
                 live_tv_pinned: state.live_tv_pinned,
             });
             self.stamp = Some(stamp);
@@ -707,6 +710,7 @@ impl DirectorySnapshot {
                 order_state: super::OrderState::Server,
                 home_order: Default::default(),
                 live_tv_channels: 0,
+                live_tv_source: None,
                 live_tv_pinned: true,
             }),
             sample: Vec::new(),
@@ -821,6 +825,7 @@ impl DirectorySnapshot {
                 order_state: super::OrderState::Server,
                 home_order: Default::default(),
                 live_tv_channels: 0,
+                live_tv_source: None,
                 live_tv_pinned: true,
             }),
             sample: Vec::new(),
@@ -851,6 +856,18 @@ impl DirectorySnapshot {
     pub fn with_live_tv(mut self, channels: usize, pinned: bool) -> Self {
         let mut data = (*self.data).clone();
         data.live_tv_channels = channels;
+        data.live_tv_source = None;
+        data.live_tv_pinned = pinned;
+        self.data = Arc::new(data);
+        self
+    }
+
+    /// This directory with Live TV channels provided by a single server `source`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_live_tv_from(mut self, channels: usize, pinned: bool, source: ServerId) -> Self {
+        let mut data = (*self.data).clone();
+        data.live_tv_channels = channels;
+        data.live_tv_source = Some(source);
         data.live_tv_pinned = pinned;
         self.data = Arc::new(data);
         self
@@ -936,6 +953,9 @@ impl<'a> DirectoryView<'a> {
     pub fn live_tv_channels(self) -> usize {
         self.0.data.live_tv_channels
     }
+    pub fn live_tv_source(self) -> Option<ServerId> {
+        self.0.data.live_tv_source
+    }
     pub fn live_tv_pinned(self) -> bool {
         self.0.data.live_tv_pinned
     }
@@ -949,9 +969,10 @@ impl<'a> DirectoryView<'a> {
     pub fn library_order(self) -> &'a [super::LibraryOrderRow] {
         &self.0.data.order_rows
     }
-    /// **The libraries in the server's own order**, the input the store laid the order out from
-    /// ([`super::presented_sections`]): a page that lays out another order (the one a held library
-    /// would leave with) calls the same function over this, and gets what the store will publish.
+    /// **The libraries (and Live TV, when available) in their default order**, the input the store
+    /// laid the order out from ([`super::presented_targets`]): a page that lays out another order
+    /// (the one a held item would leave with) calls [`super::presented_targets_named`] over this,
+    /// and gets what the store will publish.
     pub fn library_order_slots(self) -> &'a [super::OrderSlot] {
         &self.0.data.order_slots
     }

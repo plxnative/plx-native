@@ -138,6 +138,7 @@ impl TestBrowse {
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &profile_key,
             live_tv_channels: 0,
+            live_tv_source: None,
         };
         let roster = self.state.sync_roster_owned(&input);
         if roster.retire_adapter {
@@ -203,6 +204,7 @@ impl TestBrowse {
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &profile_key,
             live_tv_channels: 0,
+            live_tv_source: None,
         };
         if self.state.sync_roster_owned(&input).retire_adapter {
             self.adapter = Arc::new(BrowseAdapter::default());
