@@ -58,15 +58,20 @@ impl HlsRecoveryEpoch {
         };
     }
 
-    fn observe(&mut self, acquisition_us: u64, media: std::time::Duration) {
+    fn observe(&mut self, acquisition_us: u64, media: std::time::Duration, live_gap_us: u64) {
         if !self.active {
             return;
         }
         let acquisition_us = i64::try_from(acquisition_us).unwrap_or(i64::MAX);
         let media_us = i64::try_from(media.as_micros()).unwrap_or(i64::MAX);
+        let live_gap_us = i64::try_from(live_gap_us).unwrap_or(i64::MAX);
+        // Live playlist stall gaps raise the runway floor so recovery rebuilds enough buffer to
+        // absorb the observed upstream burst period, without entering `debt_us` (a 1.0x real-time
+        // live producer cannot pay down wall-clock inter-arrival time faster than 1x).
         self.runway_us = self
             .runway_us
-            .max(self.debt_us.saturating_add(acquisition_us));
+            .max(self.debt_us.saturating_add(acquisition_us))
+            .max(live_gap_us);
         self.debt_us = self
             .debt_us
             .saturating_add(acquisition_us)
@@ -1195,11 +1200,22 @@ impl Shared {
 
     /// Credit exactly one fully downloaded, validated and enqueued segment from the active rung.
     pub fn observe_hls_recovery(&self, acquisition_us: u64, media: std::time::Duration) {
+        self.observe_hls_recovery_with_live_gap(acquisition_us, media, 0);
+    }
+
+    /// Credit one completed segment together with any live-playlist inter-arrival stall (`live_gap_us`)
+    /// observed before that segment appeared in the playlist.
+    pub fn observe_hls_recovery_with_live_gap(
+        &self,
+        acquisition_us: u64,
+        media: std::time::Duration,
+        live_gap_us: u64,
+    ) {
         self.hls_clock
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .recovery
-            .observe(acquisition_us, media);
+            .observe(acquisition_us, media, live_gap_us);
     }
 
     pub fn hls_recovery(&self) -> HlsRecoveryEpoch {
@@ -2563,14 +2579,14 @@ mod tests {
     fn recovery_closes_the_actual_pause_epoch_not_a_permutation_of_history() {
         let mut epoch = HlsRecoveryEpoch::idle();
         epoch.begin();
-        epoch.observe(2_500_000, std::time::Duration::from_secs(2));
+        epoch.observe(2_500_000, std::time::Duration::from_secs(2), 0);
         assert_eq!(epoch.debt_us, 500_000);
         assert!(
             !epoch.ready(20_000_000_000),
             "reserve alone cannot erase an open acquisition debt"
         );
 
-        epoch.observe(1_500_000, std::time::Duration::from_secs(2));
+        epoch.observe(1_500_000, std::time::Duration::from_secs(2), 0);
         assert_eq!(epoch.debt_us, 0);
         assert_eq!(epoch.runway_us, 2_500_000);
         assert!(
@@ -2584,11 +2600,11 @@ mod tests {
     fn a_new_hold_carries_no_debt_from_an_old_slow_segment() {
         let mut epoch = HlsRecoveryEpoch::idle();
         epoch.begin();
-        epoch.observe(9_000_000, std::time::Duration::from_secs(2));
+        epoch.observe(9_000_000, std::time::Duration::from_secs(2), 0);
         assert_eq!(epoch.debt_us, 7_000_000);
 
         epoch.begin();
-        epoch.observe(500_000, std::time::Duration::from_secs(2));
+        epoch.observe(500_000, std::time::Duration::from_secs(2), 0);
         assert_eq!(epoch.completed, 1);
         assert_eq!(epoch.debt_us, -1_500_000);
         assert_eq!(epoch.runway_us, 500_000);
@@ -2931,6 +2947,29 @@ mod tests {
             s.complete_hls_rebuffer_pause(pause, true),
             HlsPauseCompletion::Accepted
         );
+    }
+
+    #[test]
+    fn hls_recovery_live_gap_holds_past_a_single_fast_lan_segment_without_poisoning_debt() {
+        let s = Shared::new();
+        s.begin_hls_recovery();
+
+        // Reproduce a bursty Live TV channel on LAN: 8 s waiting for the playlist to grow, then a
+        // 2 s segment downloaded in 96 ms. Transfer debt is negative (-1904 ms), but runway must
+        // hold for the 8 s observed playlist gap so playback does not thrash on 1 segment.
+        s.observe_hls_recovery_with_live_gap(96_000, Duration::from_secs(2), 8_000_000);
+        let r = s.hls_recovery();
+        assert_eq!(r.completed, 1);
+        assert!(r.debt_us <= 0, "playlist wait must not poison 1.0x live debt: {}", r.debt_us);
+        assert_eq!(r.runway_us, 8_000_000);
+        assert!(!r.ready(2_000_000_000), "2 s playable must not release an 8 s burst recovery");
+        assert!(!r.ready(6_000_000_000), "6 s playable must still hold below 8 s runway");
+
+        // Subsequent segments in the burst (no additional wait) build playable buffer until >= 8 s.
+        for _ in 0..3 {
+            s.observe_hls_recovery_with_live_gap(96_000, Duration::from_secs(2), 0);
+        }
+        assert!(s.hls_recovery().ready(8_000_000_000), "8 s playable releases the hold");
     }
 
     #[test]

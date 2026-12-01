@@ -1381,6 +1381,10 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     } else {
         playable_vbuf >= observed_runway_ns
     };
+    let vq = aq::queue_ptr(&mut eng.aq_video);
+    let aq_audio = aq::queue_ptr(&mut eng.aq_audio);
+    let queue_parked = aq::aq_would_park(vq) || aq::aq_would_park(aq_audio);
+    let producer_done = aq::aq_producer_done(vq);
     let boundary_ready = match prime_kind {
         HlsPrimeKind::Rebuffer => {
             let playable = if audio_expected {
@@ -1388,7 +1392,11 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
             } else {
                 playable_vbuf
             };
-            recovery.ready(playable)
+            // A bursty live runway (or a slow segment on a high-bitrate stream) can exceed what
+            // fits in the paused native sink + AU queues: once a queue is at its byte cap the
+            // demuxer is parked and no further media can arrive until Play. Releasing on
+            // `queue_parked` (with `decoder_ready` below) or `producer_done` avoids deadlock.
+            recovery.ready(playable) || queue_parked || producer_done
         }
         HlsPrimeKind::Fresh => balanced_runway_ready,
         // A viewer Resume continues an existing timeline, not a replay of every acquisition
@@ -1407,16 +1415,15 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     // becomes ready for it: its certificate is a queue that cannot grow (the reserve the stream
     // played with when healthy), or the end of the stream. Everything else about the Play (the
     // token, the refusal and the stale paths) is the HLS hold's, unchanged.
-    let vq = aq::queue_ptr(&mut eng.aq_video);
     let progressive_release = match prime_kind {
         HlsPrimeKind::ProgressiveRebuffer { .. } => {
-            let parked = aq::aq_would_park(vq) || aq::aq_would_park(aq::queue_ptr(&mut eng.aq_audio));
-            progressive_hold_releases(parked, aq::aq_producer_done(vq))
+            progressive_hold_releases(queue_parked, producer_done)
         }
         _ => None,
     };
     let ready = match prime_kind {
         HlsPrimeKind::ProgressiveRebuffer { .. } => progressive_release.is_some(),
+        HlsPrimeKind::Rebuffer if producer_done => true,
         _ => decoder_ready && boundary_ready,
     };
     if ready && transport.feed_allowed() {

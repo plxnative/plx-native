@@ -360,8 +360,9 @@ fn the_lookahead_wiring_aborts_through_the_shared_reducer_when_the_guard_is_arme
         target_duration_secs: 6,
         start_applied: true,
         live: false,
-        live_start_skips_left: 0,
+        live_start_skips: Default::default(),
         live_unchanged_since: None,
+        pending_live_gap_us: 0,
         live_held_next: 0,
     };
     let n1 = plx_play_feed::hls::Segment {
@@ -403,6 +404,7 @@ fn the_lookahead_wiring_aborts_through_the_shared_reducer_when_the_guard_is_arme
                     video_height: 1_080,
                     video_tail_ns: 6_000_000_000,
                     audio_tail_ns: None,
+                    live_gap_us: 0,
                 })
             }
         },
@@ -1298,8 +1300,9 @@ fn a_zero_byte_abort_reaches_the_controller_as_an_abandoned_sample() {
         target_duration_secs: 6,
         start_applied: true,
         live: false,
-        live_start_skips_left: 0,
+        live_start_skips: Default::default(),
         live_unchanged_since: None,
+        pending_live_gap_us: 0,
         live_held_next: 0,
     };
     let segment = plx_play_feed::hls::Segment {

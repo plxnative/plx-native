@@ -520,7 +520,10 @@ Automatic rebuffer resume requires all of:
 - at least one complete segment landed in the current recovery epoch;
 - `P <= 0` — the epoch has repaid all acquisition time with at least as much media;
 - the whole already-playable pipeline (Starfish plus demuxed AU queues) covers `H` on every
-  expected A/V lane;
+  expected A/V lane — or the demuxer has already parked at the AU queue byte cap or finished
+  (`aq_producer_done`), so a large `H` cannot deadlock a bounded queue. On a live playlist, an
+  observed inter-arrival stall (`refresh new=0` before growth) also raises `H` (clamped at 12 s)
+  without entering `P`, so a bursty live channel rebuilds enough runway to survive the burst gap;
 - the user transport is not paused;
 - Starfish accepted `Play`.
 
