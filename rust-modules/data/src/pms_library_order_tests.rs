@@ -702,3 +702,71 @@ fn live_tv_shelf_places_at_bottom_by_default_and_follows_library_order() {
         ["Continue Watching", "Movies", "Recent channels", "TV"],
     );
 }
+
+/// Placing Live TV between two libraries of the same server must group that server's shelves by
+/// their library rank even when the two libraries kept their relative order — otherwise a `/hubs`
+/// response that lists TV before Movies or interleaves multiple shelves per library puts TV shelves
+/// above Recent channels.
+#[test]
+fn live_tv_between_a_servers_libraries_groups_interleaved_and_tv_first_hubs() {
+    let tiles = vec![row(0, "ch1")];
+    let with_live = |srcs: &[Src], order: HomeOrder<&[HomeOrderEntry]>| {
+        let mut s = BrowseScope::standalone();
+        s.order = order;
+        let build = merge_with_scope(srcs, &s);
+        let at = live_tv_slot(srcs, &s, &build.1);
+        let cat = HomeCatalog { items: build.0, hubs: build.1, heroes: build.2, live_tv_at: at };
+        let snap = HubsSnapshot { data: Arc::new(cat), generation: 1, state: HubState::Ready };
+        let view = snap.view().with_shelf(crate::livetv::LIVE_TV_HUB, "Recent channels", &tiles, 1);
+        (0..view.hub_count()).map(|i| view.hub(i).unwrap().title.to_owned()).collect::<Vec<_>>()
+    };
+
+    // Case 1: /hubs lists TV Shows before Movies on server 0, while the user placed Live TV
+    // directly under Movies (`[Movies, Live TV, TV Shows]`).
+    let tv_first = [src(0, "", HubState::Ready, Some(built(0, &[(10, "cw1")], vec![
+        shelf_in(0, 2, "Recently Added TV", "tv.recentlyadded.2", &["t1"]),
+        shelf_in(0, 1, "Recently Added Movies", "movie.recentlyadded.1", &["m1"]),
+    ])))];
+    let default = [lib(0, 1), lib(0, 2), HomeOrderEntry::LiveTv];
+    let live_under_movies = [lib(0, 1), HomeOrderEntry::LiveTv, lib(0, 2)];
+    assert_eq!(
+        with_live(&tv_first, HomeOrder::Moved { effective: &live_under_movies, default: &default }),
+        ["Continue Watching", "Recently Added Movies", "Recent channels", "Recently Added TV"],
+    );
+    // Moving Live TV to the very top does NOT split server 0, so server 0 keeps its /hubs order.
+    let live_top = [HomeOrderEntry::LiveTv, lib(0, 1), lib(0, 2)];
+    assert_eq!(
+        with_live(&tv_first, HomeOrder::Moved { effective: &live_top, default: &default }),
+        ["Continue Watching", "Recent channels", "Recently Added TV", "Recently Added Movies"],
+    );
+
+    // Case 2: /hubs interleaves multiple Movies and TV Shows shelves on server 0, plus an
+    // untouched second server whose natural /hubs order must stay intact.
+    let interleaved = [
+        src(0, "", HubState::Ready, Some(built(0, &[(10, "cw1")], vec![
+            shelf_in(0, 1, "Recently Added Movies", "movie.recentlyadded.1", &["m1"]),
+            shelf_in(0, 2, "Recently Added TV", "tv.recentlyadded.2", &["t1"]),
+            shelf_in(0, 1, "Recently Released Movies", "movie.recentlyreleased.1", &["m2"]),
+            shelf_in(0, 2, "Recently Aired TV", "tv.recentlyaired.2", &["t2"]),
+        ]))),
+        src(1, "friend", HubState::Ready, Some(built(1, &[], vec![
+            shelf_in(1, 8, "Friend TV", "tv.recentlyadded.8", &["ft1"]),
+            shelf_in(1, 7, "Friend Movies", "movie.recentlyadded.7", &["fm1"]),
+        ]))),
+    ];
+    let default2 = [lib(0, 1), lib(0, 2), lib(1, 7), lib(1, 8), HomeOrderEntry::LiveTv];
+    let live_under_movies2 = [lib(0, 1), HomeOrderEntry::LiveTv, lib(0, 2), lib(1, 7), lib(1, 8)];
+    assert_eq!(
+        with_live(&interleaved, HomeOrder::Moved { effective: &live_under_movies2, default: &default2 }),
+        [
+            "Continue Watching",
+            "Recently Added Movies",
+            "Recently Released Movies",
+            "Recent channels",
+            "Recently Added TV",
+            "Recently Aired TV",
+            "Friend TV",
+            "Friend Movies",
+        ],
+    );
+}

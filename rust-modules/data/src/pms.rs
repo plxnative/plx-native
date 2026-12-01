@@ -1733,7 +1733,7 @@ pub(crate) enum HomeOrder<L> {
     Natural,
     /// A record in effect: the favourites `(server, library)` (and Live TV) in the order to show, and in the server's
     /// own default order — [`published_order`] compares them per source to leave a source whose
-    /// libraries were not reordered exactly as its `/hubs` listed it.
+    /// libraries were not reordered or split by Live TV exactly as its `/hubs` listed it.
     Moved { effective: L, default: L },
 }
 
@@ -1772,9 +1772,10 @@ fn natural_order(srcs: &[Src], pins: &[(ServerId, i64, bool)]) -> Vec<(usize, us
 ///   row) or name one the order does not rank. A block moves whole;
 /// * a source's leading rows, before any block, stay with the source: they sit where its first
 ///   block does;
-/// * a source whose own libraries were not reordered keeps its natural row order; it takes the
-///   places its libraries hold in the order, in its own natural sequence. A source whose libraries
-///   were reordered has each block ranked by its library's place;
+/// * a source whose own libraries were not reordered and not split by Live TV keeps its natural row
+///   order; it takes the places its libraries hold in the order, in its own natural sequence. A
+///   source whose libraries were reordered or split by Live TV has each block ranked by its
+///   library's place;
 /// * a source none of whose libraries is ranked (its directory has not landed yet) holds its natural
 ///   place, right behind EVERYTHING the source before it shows (not behind its last shelf: a
 ///   reordered source's last shelf need not be its farthest), until its libraries rank it.
@@ -1789,6 +1790,7 @@ fn published_order(srcs: &[Src], scope: &BrowseScope) -> Vec<(usize, usize)> {
 /// Where each shelf sorts (`keys[source][shelf]`, smaller first; ties keep the natural order): the
 /// place its block holds in `effective`, plus one, so that 0 is "before every library".
 fn rank_keys(srcs: &[Src], effective: &[HomeOrderEntry], default: &[HomeOrderEntry]) -> Vec<Vec<usize>> {
+    let live_at = effective.iter().position(|entry| *entry == HomeOrderEntry::LiveTv);
     let mut behind = 0;
     srcs.iter().map(|source| {
         let Some(build) = source.last.as_ref() else { return Vec::new() };
@@ -1796,7 +1798,18 @@ fn rank_keys(srcs: &[Src], effective: &[HomeOrderEntry], default: &[HomeOrderEnt
             HomeOrderEntry::Library(sid, key) if sid == source.sid => Some(key),
             _ => None,
         }).collect::<Vec<_>>();
-        let reordered = own(effective) != own(default);
+        let live_splits = live_at.is_some_and(|at| {
+            let mut before = false;
+            let mut after = false;
+            for (pos, entry) in effective.iter().enumerate() {
+                if matches!(*entry, HomeOrderEntry::Library(sid, _) if sid == source.sid) {
+                    if pos < at { before = true; }
+                    if pos > at { after = true; }
+                }
+            }
+            before && after
+        });
+        let reordered = own(effective) != own(default) || live_splits;
         let places: Vec<Option<usize>> = build.shelves.iter().map(|shelf| {
             shelf.library.resolve(&shelf.hub_id, &shelf.key).and_then(|library| {
                 effective.iter().position(|ranked| *ranked == HomeOrderEntry::Library(source.sid, library))
@@ -1825,16 +1838,11 @@ fn live_tv_slot(srcs: &[Src], scope: &BrowseScope, hubs: &[HubRow]) -> Option<us
     let HomeOrder::Moved { effective, default } = scope.order else { return None };
     let live_place = effective.iter().position(|entry| *entry == HomeOrderEntry::LiveTv)?;
     let live_key = live_place + 1;
-    let mut order: Vec<(usize, usize)> = srcs.iter().enumerate().flat_map(|(i, source)| {
-        let shelves = source.last.as_ref().map_or(&[][..], |build| build.shelves.as_slice());
-        shelves.iter().enumerate()
-            .filter(|(_, shelf)| shelf.released() || publishable(shelf, scope.pins).next().is_some())
-            .map(move |(j, _)| (i, j))
-    }).collect();
+    let mut order = natural_order(srcs, scope.pins);
     let keys = rank_keys(srcs, effective, default);
     order.sort_by_key(|&(i, j)| keys[i][j]);
     let deck = hubs.len().saturating_sub(order.len());
-    let before = order.iter().take_while(|&&(i, j)| keys[i][j] <= live_key).count();
+    let before = order.iter().take_while(|&&(i, j)| keys[i][j] < live_key).count();
     Some((deck + before).min(hubs.len()))
 }
 
@@ -2494,8 +2502,8 @@ pub fn allot(budget: usize, want: &[usize]) -> Vec<usize> {
 ///    in the server's own `/hubs` order. **Unless the profile's Library order is in effect**
 ///    ([`BrowseScope::order`], [`HomeOrder::Moved`]): Home is then that natural order with the
 ///    libraries the order moved relocated ([`published_order`] has the rules: a library-less shelf
-///    stays behind the shelf before it in its own source, a source whose libraries were not reordered
-///    keeps its `/hubs` order, a source with no ranked library holds its natural place), so a
+///    stays behind the shelf before it in its own source, a source whose libraries were not
+///    reordered or split by Live TV keeps its `/hubs` order, a source with no ranked library holds its natural place), so a
 ///    share's shelf can sit between the owner's own. The hero pool is built in the server order either
 ///    way.
 ///
