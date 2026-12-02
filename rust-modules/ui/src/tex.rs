@@ -625,6 +625,11 @@ pub fn prepare(b: &mut Budget, up: &mut dyn Uploader, present: &mut PresentHandl
     n
 }
 
+/// Extend on-screen protection across a frame whose page is represented by a held/cached snapshot.
+pub fn preserve_drawn() {
+    CACHE.with(|c| c.borrow_mut().preserve_drawn());
+}
+
 /// Unuploaded pixels, published after queue mutations and readable by demand workers.
 pub fn pending_bytes() -> usize { PENDING_BYTES.load(Ordering::Acquire) }
 
@@ -1016,6 +1021,19 @@ impl<K: Copy + Eq + Hash> TexCache<K> {
             }
         }
         true
+    }
+
+    /// Extend on-screen protection through a frame where a held or cached page image stands in
+    /// for the live page draw.
+    pub fn preserve_drawn(&mut self) {
+        if self.frame == 0 {
+            return;
+        }
+        for e in self.resident.values_mut() {
+            if e.drawn_frame != 0 && e.drawn_frame + 1 >= self.frame {
+                e.drawn_frame = self.frame;
+            }
+        }
     }
 
     /// The renderer's question. A hit is a use (LRU) AND a draw (stamps [`Entry::drawn_frame`]
@@ -1900,5 +1918,51 @@ mod tests {
 
         shutdown(&mut up);
         SOURCE.with(|s| s.set(prev_src));
+    }
+
+    #[test]
+    fn preserve_drawn_keeps_on_screen_textures_protected_across_held_frames() {
+        let mut c: TexCache<u32> = TexCache::with_budget(1, 16);
+        let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
+        let mut present = Present::new();
+        let mut b = Budget::new();
+
+        // Frame 1: upload and draw key 1.
+        c.accept(ready(1));
+        b.begin_frame(0);
+        let mut ph = PresentHandle(&mut present);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 0), 1);
+        assert!(c.resolve(1).is_some());
+
+        // 10 consecutive held frames: each calls prepare + preserve_drawn, and over-budget
+        // arrivals must be refused rather than evicting key 1.
+        for f in 1..=10 {
+            let arrival = 100 + f;
+            c.accept(ready(arrival));
+            let now = f as u64 * 16_667;
+            b.begin_frame(now);
+            let mut ph = PresentHandle(&mut present);
+            assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || now), 0, "held frame {f}: arrival must be refused");
+            assert!(
+                c.take_unresident().any(|(k, refused)| k == arrival && refused),
+                "held frame {f}: arrival must report refused"
+            );
+            c.preserve_drawn();
+            assert!(up.freed.is_empty(), "held frame {f}: key 1 must remain resident");
+        }
+
+        // One live frame runs prepare without resolving key 1 or calling preserve_drawn.
+        b.begin_frame(200_000);
+        let mut ph = PresentHandle(&mut present);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 200_000), 0);
+
+        // Next frame: key 1's protection has lapsed, so a new arrival evicts it.
+        c.accept(ready(2));
+        b.begin_frame(220_000);
+        let mut ph = PresentHandle(&mut present);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 220_000), 1);
+        assert_eq!(up.freed, vec![1]);
+        assert!(c.resolve(1).is_none());
+        assert!(c.resolve(2).is_some());
     }
 }

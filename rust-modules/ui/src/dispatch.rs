@@ -2459,6 +2459,12 @@ where
                     self.nav.tabs.stack.transition.page_alpha(), tick.ms, valid, page_quiescent)
             })
         } else { super::containers::transition::PagePaint::Live };
+        if !source_pass && host_render != HostRender::Replaced
+            && (host_render == HostRender::Cached
+                || matches!(paint, super::containers::transition::PagePaint::Held(_)))
+        {
+            super::tex::preserve_drawn();
+        }
         if !source_pass && (pages || host_render != HostRender::Live || video_plane) {
             self.page_image = image;
 
