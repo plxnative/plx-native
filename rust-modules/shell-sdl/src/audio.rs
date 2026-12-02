@@ -6,7 +6,9 @@
 
 use std::os::raw::{c_int, c_void};
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use crate::sys::{self, SDL_AudioSpec, AUDIO_S16LSB, SDL_INIT_AUDIO};
 use crate::SdlFlavor;
@@ -142,15 +144,13 @@ enum SubsystemTeardown {
 
 struct OpenSdlDevice {
     dev: u32,
-    shared: Arc<Mutex<SharedPlayback>>,
     raw_userdata: *const Mutex<SharedPlayback>,
     teardown: SubsystemTeardown,
 }
 
 impl OpenSdlDevice {
-    fn open(flavor: SdlFlavor, pcm: Arc<[u8]>) -> Option<Self> {
-        let shared = Arc::new(Mutex::new(SharedPlayback::new(pcm)));
-        let raw_userdata = Arc::into_raw(Arc::clone(&shared));
+    fn open(flavor: SdlFlavor, shared: &Arc<Mutex<SharedPlayback>>) -> Option<Self> {
+        let raw_userdata = Arc::into_raw(Arc::clone(shared));
         let desired = SDL_AudioSpec {
             freq: SAMPLE_RATE as c_int,
             format: AUDIO_S16LSB,
@@ -212,8 +212,11 @@ impl OpenSdlDevice {
             return None;
         }
 
-        unsafe { sys::SDL_PauseAudioDevice(dev, 0) };
-        Some(OpenSdlDevice { dev, shared, raw_userdata, teardown })
+        Some(OpenSdlDevice { dev, raw_userdata, teardown })
+    }
+
+    fn activate(&self) {
+        unsafe { sys::SDL_PauseAudioDevice(self.dev, 0) };
     }
 
     fn close(self) {
@@ -228,12 +231,94 @@ impl OpenSdlDevice {
                 SubsystemTeardown::Preexisting => {}
             }
         }
+        plx_base::eventlog::log("theme-music: audio device closed");
+    }
+}
+
+enum AudioCmd {
+    Play(Arc<Mutex<SharedPlayback>>),
+    Stop,
+}
+
+fn run_audio_worker<D>(
+    rx: Receiver<AudioCmd>,
+    mut open_fn: impl FnMut(&Arc<Mutex<SharedPlayback>>) -> Option<D>,
+    mut activate_fn: impl FnMut(&D),
+    mut close_fn: impl FnMut(D),
+    mut on_open_fail: impl FnMut(),
+) {
+    let mut active: Option<D> = None;
+    while let Ok(mut cmd) = rx.recv() {
+        while let Ok(newer) = rx.try_recv() {
+            cmd = newer;
+        }
+        if let Some(prev) = active.take() {
+            close_fn(prev);
+        }
+        if let AudioCmd::Play(shared) = cmd {
+            // Bind outside `if` under Edition 2021 so the MutexGuard drops before SDL calls.
+            let already_cancelled = shared.lock().unwrap_or_else(|e| e.into_inner()).finished;
+            if already_cancelled {
+                continue;
+            }
+            if let Some(dev) = open_fn(&shared) {
+                let cancelled = shared.lock().unwrap_or_else(|e| e.into_inner()).finished;
+                if cancelled {
+                    close_fn(dev);
+                } else {
+                    activate_fn(&dev);
+                    active = Some(dev);
+                }
+            } else {
+                on_open_fail();
+                shared.lock().unwrap_or_else(|e| e.into_inner()).finished = true;
+            }
+        }
+    }
+    if let Some(prev) = active.take() {
+        close_fn(prev);
+    }
+}
+
+struct SdlWorker {
+    tx: Option<Sender<AudioCmd>>,
+    _handle: JoinHandle<()>,
+}
+
+impl SdlWorker {
+    fn spawn(flavor: SdlFlavor) -> Option<Self> {
+        let (tx, rx) = mpsc::channel();
+        let handle = plx_base::task::spawn("theme-audio", move || {
+            run_audio_worker(
+                rx,
+                |shared| OpenSdlDevice::open(flavor, shared),
+                |dev| {
+                    plx_base::eventlog::log("theme-music: audio device opened");
+                    dev.activate();
+                },
+                OpenSdlDevice::close,
+                || plx_base::eventlog::log("theme-music: audio open failed"),
+            );
+        })?;
+        Some(Self { tx: Some(tx), _handle: handle })
+    }
+
+    fn send(&self, cmd: AudioCmd) {
+        if let Some(ref tx) = self.tx {
+            let _ = tx.send(cmd);
+        }
     }
 }
 
 enum Backend {
-    Sdl { flavor: SdlFlavor, open: Option<OpenSdlDevice> },
-    Stub { open: Option<SharedPlayback> },
+    Sdl {
+        flavor: SdlFlavor,
+        worker: Option<SdlWorker>,
+        current: Option<Arc<Mutex<SharedPlayback>>>,
+    },
+    Stub {
+        open: Option<SharedPlayback>,
+    },
 }
 
 /// Lazy, callback-driven theme music sink.
@@ -244,7 +329,7 @@ pub struct ThemeAudioSink {
 impl ThemeAudioSink {
     /// Production SDL2 sink for real targets and desktop simulator.
     pub fn sdl(flavor: SdlFlavor) -> Self {
-        Self { backend: Backend::Sdl { flavor, open: None } }
+        Self { backend: Backend::Sdl { flavor, worker: None, current: None } }
     }
 
     /// Headless in-memory sink with zero SDL calls (for tests, Tizen, and replay runs).
@@ -252,16 +337,24 @@ impl ThemeAudioSink {
         Self { backend: Backend::Stub { open: None } }
     }
 
-    /// Start playing `pcm` (stereo 48 kHz S16LE). Closes any previous playback first.
+    /// Start playing `pcm` (stereo 48 kHz S16LE). Closes any previous playback asynchronously.
     pub fn play(&mut self, pcm: Arc<[u8]>) -> bool {
         self.stop_immediate();
         if pcm.len() < BYTES_PER_FRAME {
             return false;
         }
         match &mut self.backend {
-            Backend::Sdl { flavor, open } => {
-                *open = OpenSdlDevice::open(*flavor, pcm);
-                open.is_some()
+            Backend::Sdl { flavor, worker, current } => {
+                if worker.is_none() {
+                    *worker = SdlWorker::spawn(*flavor);
+                }
+                let Some(ref w) = *worker else {
+                    return false;
+                };
+                let shared = Arc::new(Mutex::new(SharedPlayback::new(pcm)));
+                w.send(AudioCmd::Play(Arc::clone(&shared)));
+                *current = Some(shared);
+                true
             }
             Backend::Stub { open } => {
                 *open = Some(SharedPlayback::new(pcm));
@@ -273,23 +366,26 @@ impl ThemeAudioSink {
     /// Start a linear 2000 ms fade-out from the current playback cursor.
     pub fn begin_fade_out(&mut self) {
         match &mut self.backend {
-            Backend::Sdl { open: Some(dev), .. } => {
-                if let Ok(mut g) = dev.shared.lock() {
+            Backend::Sdl { current: Some(shared), .. } => {
+                if let Ok(mut g) = shared.lock() {
                     g.begin_fade_out();
                 }
             }
-            Backend::Sdl { open: None, .. } => {}
+            Backend::Sdl { current: None, .. } => {}
             Backend::Stub { open: Some(st) } => st.begin_fade_out(),
             Backend::Stub { open: None } => {}
         }
     }
 
-    /// Cut playback immediately and tear down the audio device/subsystem.
+    /// Cut playback immediately (silences callback at once and closes audio device off-thread).
     pub fn stop_immediate(&mut self) {
         match &mut self.backend {
-            Backend::Sdl { open, .. } => {
-                if let Some(dev) = open.take() {
-                    dev.close();
+            Backend::Sdl { worker, current, .. } => {
+                if let Some(shared) = current.take() {
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).finished = true;
+                    if let Some(ref w) = *worker {
+                        w.send(AudioCmd::Stop);
+                    }
                 }
             }
             Backend::Stub { open } => {
@@ -298,16 +394,17 @@ impl ThemeAudioSink {
         }
     }
 
-    /// Poll once per frame; returns `true` and closes the device when playback finishes naturally or after fade.
+    /// Poll once per frame; returns `true` and queues off-thread device close when playback finishes.
     pub fn poll_finished(&mut self) -> bool {
         match &mut self.backend {
-            Backend::Sdl { open, .. } => {
-                let done = open
+            Backend::Sdl { worker, current, .. } => {
+                let done = current
                     .as_ref()
-                    .is_some_and(|dev| dev.shared.lock().is_ok_and(|g| g.finished));
+                    .is_some_and(|shared| shared.lock().unwrap_or_else(|e| e.into_inner()).finished);
                 if done {
-                    if let Some(dev) = open.take() {
-                        dev.close();
+                    *current = None;
+                    if let Some(ref w) = *worker {
+                        w.send(AudioCmd::Stop);
                     }
                     true
                 } else {
@@ -329,7 +426,7 @@ impl ThemeAudioSink {
     /// Whether an active track or fade is currently open.
     pub fn is_active(&self) -> bool {
         match &self.backend {
-            Backend::Sdl { open, .. } => open.is_some(),
+            Backend::Sdl { current, .. } => current.is_some(),
             Backend::Stub { open } => open.is_some(),
         }
     }
@@ -429,5 +526,75 @@ mod tests {
         let _ = sink.step_stub_for_test(FADE_OUT_FRAMES + 1);
         assert!(sink.poll_finished());
         assert!(!sink.is_active());
+    }
+
+    #[test]
+    fn worker_coalesces_bursts_cancels_slow_open_and_marks_open_failure_finished() {
+        let cancelled = Arc::new(Mutex::new(SharedPlayback::new(constant_pcm(SAMPLE_RATE, 100))));
+        let winner = Arc::new(Mutex::new(SharedPlayback::new(constant_pcm(SAMPLE_RATE, 200))));
+        let slow_cancel = Arc::new(Mutex::new(SharedPlayback::new(constant_pcm(SAMPLE_RATE, 400))));
+        let failing = Arc::new(Mutex::new(SharedPlayback::new(constant_pcm(SAMPLE_RATE, 300))));
+
+        let (tx, rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        // Phase 1: pre-filled burst `[Play(cancelled), Stop, Play(winner)]` coalesces to `winner`.
+        tx.send(AudioCmd::Play(Arc::clone(&cancelled))).unwrap();
+        tx.send(AudioCmd::Stop).unwrap();
+        tx.send(AudioCmd::Play(Arc::clone(&winner))).unwrap();
+        cancelled.lock().unwrap().finished = true;
+
+        let winner_c = Arc::clone(&winner);
+        let slow_c = Arc::clone(&slow_cancel);
+        let failing_c = Arc::clone(&failing);
+        let join = std::thread::spawn(move || {
+            let events = std::cell::RefCell::new(Vec::new());
+            let mut next_id = 0usize;
+            run_audio_worker(
+                rx,
+                |s| {
+                    next_id += 1;
+                    if Arc::ptr_eq(s, &failing_c) {
+                        events.borrow_mut().push("open:fail");
+                        let _ = done_tx.send(3);
+                        return None;
+                    }
+                    if Arc::ptr_eq(s, &slow_c) {
+                        s.lock().unwrap().finished = true;
+                        events.borrow_mut().push("open:slow");
+                    } else {
+                        assert!(Arc::ptr_eq(s, &winner_c));
+                        events.borrow_mut().push("open:winner");
+                    }
+                    Some(next_id)
+                },
+                |_dev| {
+                    events.borrow_mut().push("activate");
+                    let _ = done_tx.send(1);
+                },
+                |dev| {
+                    events.borrow_mut().push("close");
+                    if dev == 2 {
+                        let _ = done_tx.send(2);
+                    }
+                },
+                || events.borrow_mut().push("on_fail"),
+            );
+            events.into_inner()
+        });
+
+        assert_eq!(done_rx.recv().unwrap(), 1);
+        tx.send(AudioCmd::Play(Arc::clone(&slow_cancel))).unwrap();
+        assert_eq!(done_rx.recv().unwrap(), 2);
+        tx.send(AudioCmd::Play(Arc::clone(&failing))).unwrap();
+        assert_eq!(done_rx.recv().unwrap(), 3);
+        drop(tx);
+
+        let events = join.join().unwrap();
+        assert_eq!(
+            events,
+            vec!["open:winner", "activate", "close", "open:slow", "close", "open:fail", "on_fail"]
+        );
+        assert!(failing.lock().unwrap().finished);
     }
 }
