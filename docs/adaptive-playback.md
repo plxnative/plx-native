@@ -522,10 +522,13 @@ Automatic rebuffer resume requires all of:
 - the whole already-playable pipeline (Starfish plus demuxed AU queues) covers `effective_runway_us` on
   every expected A/V lane — or the demuxer has already parked at the AU queue byte cap or finished
   (`aq_producer_done`), so a large runway cannot deadlock a bounded queue. On a live playlist, an
-  independent 64-sample circular [`ArrivalDrawdown`] (`W_pub`) tracks exact Lindley peak drawdown
-  across on-edge publication intervals (`new > 0` following an empty poll, with
-  `EXT-X-TARGETDURATION` as permanent floor and `+ 1 × LIVE_POLL` quantization margin; download-bound
-  catch-ups, pauses, and full-queue parks invalidate the anchor). The live hold floor is
+  independent 64-sample circular [`ArrivalDrawdown`] (`W_pub`) tracks Lindley peak drawdown across
+  on-edge publication intervals (`new > 0` following an empty poll, with `EXT-X-TARGETDURATION` as
+  permanent floor and `+ 1 × LIVE_POLL` quantization margin; download-bound catch-ups, pauses, and
+  full-queue parks invalidate the anchor). [`ArrivalDrawdown`] partitions the 64-sample ring into
+  Lindley excursions (`L = 0` or `reset_before`) and detrends open sub-realtime (`< 1×`) excursions
+  (`total_demand > total_supply`) while preserving `max(floor, max_dt)` so consecutive upstream
+  outages never compound linearly across cycles. The live hold floor is
   `W_pub + PRIME_NS + pre_pause_debt_us`, combined with download conservation via
   `max(dl_runway_us, live_floor_us)` without entering download debt `P`. If a high-bitrate live burst
   fills the 10 MiB video queue before reaching that runway, `try_prime` lazily grants

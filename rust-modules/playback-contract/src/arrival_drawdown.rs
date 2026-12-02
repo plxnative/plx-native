@@ -11,10 +11,13 @@
 //!
 //! Unlike download conservation (`HlsRecoveryEpoch`, which measures segment transfer cost `A_i` and
 //! depends on link speed and segment size), `ArrivalDrawdown` depends strictly on upstream
-//! playlist publication timing. Computing `peak_us()` from `L = 0` at the oldest sample in the
-//! 64-sample ring guarantees a finite 64-segment memory: any transient outage ages out cleanly as
-//! soon as its sample leaves the window, while `floor_us` (`EXT-X-TARGETDURATION`) provides the
-//! physical minimum cadence even before the first segment boundary is observed.
+//! playlist publication timing. Computing `peak_us()` over contiguous Lindley excursions (bounded by
+//! `reset_before` or `L = 0`) in the 64-sample ring guarantees a finite 64-segment memory: any
+//! transient outage ages out cleanly as soon as its sample leaves the window, open `< 1×`
+//! sub-realtime excursions are detrended (`max(max_dt, scaled_peak)`) so consecutive outages never
+//! compound linearly across cycles, and stationary `>= 1×` excursions keep exact unscaled Lindley
+//! values while `floor_us` (`EXT-X-TARGETDURATION`) provides the physical minimum cadence even
+//! before the first segment boundary is observed.
 
 /// Storage bound on the arrival-drawdown ring (matching `abr::window::WINDOW_CAPACITY`).
 /// Only on-edge live segment publications are stored; raising this changes the lookback horizon,
@@ -108,18 +111,80 @@ impl ArrivalDrawdown {
         }
     }
 
-    /// Recompute exact peak drawdown from `L = 0` at the oldest sample in the 64-sample ring.
+    /// Recompute peak drawdown over the 64-sample ring, partitioning into contiguous Lindley
+    /// excursions separated by `reset_before` or `L = 0`.
+    ///
+    /// Closed (`L` hits `0`) and non-drifting (`total_demand <= total_supply`) excursions use exact
+    /// unscaled Lindley `raw_peak`. Open sub-realtime (`< 1×`) excursions (`total_demand >
+    /// total_supply`) preserve `max_dt` and detrend each step by `total_supply / total_demand` so
+    /// consecutive upstream outages do not compound unboundedly into tens of seconds of target hold.
     pub fn peak_us(&self) -> u64 {
         let mut peak = self.floor_us;
-        let mut l = 0u64;
-        for offset in 0..self.len {
-            let sample = self.ring[(self.head + offset) % ARRIVAL_WINDOW_CAPACITY];
-            if sample.reset_before {
-                l = 0;
+        let mut exc_start = 0;
+        while exc_start < self.len {
+            let mut offset = exc_start;
+            let mut raw_l = 0u64;
+            let mut raw_peak = 0u64;
+            let mut max_dt = 0u64;
+            let mut total_demand = 0u128;
+            let mut total_supply = 0u128;
+            let mut closed = false;
+            while offset < self.len {
+                let sample = self.ring[(self.head + offset) % ARRIVAL_WINDOW_CAPACITY];
+                if offset > exc_start && sample.reset_before {
+                    break;
+                }
+                max_dt = max_dt.max(sample.demand_us);
+                total_demand = total_demand.saturating_add(u128::from(sample.demand_us));
+                total_supply = total_supply.saturating_add(u128::from(sample.supply_us));
+                let h = raw_l.saturating_add(sample.demand_us);
+                raw_peak = raw_peak.max(h);
+                raw_l = h.saturating_sub(sample.supply_us);
+                offset += 1;
+                if raw_l == 0 {
+                    closed = true;
+                    break;
+                }
             }
-            let h = l.saturating_add(sample.demand_us);
-            peak = peak.max(h);
-            l = h.saturating_sub(sample.supply_us);
+            if closed || total_demand <= total_supply {
+                peak = peak.max(raw_peak);
+            } else {
+                peak = peak.max(max_dt);
+                // Keep exact rational numerators `(demand * total_supply) / total_demand` until
+                // taking `max`, falling back to per-sample scaling only if `u128` would overflow.
+                let use_exact_rational = total_demand
+                    .checked_mul(total_supply)
+                    .is_some();
+                if use_exact_rational {
+                    let mut scaled_l = 0u128;
+                    let mut scaled_peak = 0u64;
+                    for idx in exc_start..offset {
+                        let sample = self.ring[(self.head + idx) % ARRIVAL_WINDOW_CAPACITY];
+                        let h = scaled_l
+                            .saturating_add(u128::from(sample.demand_us).saturating_mul(total_supply));
+                        let h_us = u64::try_from(h / total_demand).unwrap_or(u64::MAX);
+                        scaled_peak = scaled_peak.max(h_us);
+                        scaled_l = h.saturating_sub(u128::from(sample.supply_us).saturating_mul(total_demand));
+                    }
+                    peak = peak.max(scaled_peak);
+                } else {
+                    let mut scaled_l = 0u64;
+                    let mut scaled_peak = 0u64;
+                    for idx in exc_start..offset {
+                        let sample = self.ring[(self.head + idx) % ARRIVAL_WINDOW_CAPACITY];
+                        let scaled_demand = u64::try_from(
+                            u128::from(sample.demand_us).saturating_mul(total_supply) / total_demand,
+                        )
+                        .unwrap_or(sample.demand_us)
+                        .min(sample.demand_us);
+                        let h = scaled_l.saturating_add(scaled_demand);
+                        scaled_peak = scaled_peak.max(h);
+                        scaled_l = h.saturating_sub(sample.supply_us);
+                    }
+                    peak = peak.max(scaled_peak);
+                }
+            }
+            exc_start = offset;
         }
         peak
     }
@@ -257,5 +322,56 @@ mod tests {
         assert_eq!(d.peak_us(), 0);
         d.observe_batch(4 * SEC, &[1 * SEC; 4], false);
         assert_eq!(d.peak_us(), 4 * SEC);
+    }
+
+    #[test]
+    fn bbc_consecutive_outages_do_not_compound_drawdown() {
+        let mut d = ArrivalDrawdown::new();
+        d.set_floor_us(2 * SEC);
+        d.observe_batch(30 * SEC, &[1 * SEC; 8], false);
+        d.observe_batch(31 * SEC, &[1 * SEC; 8], false);
+        d.observe_batch(13 * SEC, &[1 * SEC; 2], false);
+        d.observe_batch(7 * SEC, &[1 * SEC; 5], false);
+        d.observe_batch(5 * SEC, &[1 * SEC; 5], false);
+        d.observe_batch(2 * SEC, &[1 * SEC; 2], false);
+        d.observe_batch(30 * SEC, &[1 * SEC; 20], false);
+        d.observe_batch(31 * SEC, &[1 * SEC; 21], false);
+        assert_eq!(d.peak_us(), 31 * SEC);
+    }
+
+    #[test]
+    fn sub_realtime_tail_after_healthy_stream_does_not_compound() {
+        let mut d = ArrivalDrawdown::new();
+        d.set_floor_us(1 * SEC);
+        for _ in 0..50 {
+            d.observe(1 * SEC, 1 * SEC, false);
+        }
+        for _ in 0..7 {
+            d.observe_batch(10 * SEC, &[1 * SEC; 2], false);
+        }
+        assert_eq!(d.peak_us(), 10 * SEC);
+    }
+
+    #[test]
+    fn bimodal_one_x_cycle_remains_exact_and_survives_prior_slip() {
+        let mut closed = ArrivalDrawdown::new();
+        closed.observe_batch(4 * SEC, &[1 * SEC; 2], false);
+        closed.observe_batch(4 * SEC, &[1 * SEC; 6], false);
+        assert_eq!(closed.peak_us(), 6 * SEC);
+
+        let mut open = ArrivalDrawdown::new();
+        open.observe_batch(5 * SEC, &[1 * SEC; 4], false);
+        open.observe_batch(4 * SEC, &[1 * SEC; 2], false);
+        open.observe_batch(4 * SEC, &[1 * SEC; 6], false);
+        assert_eq!(open.peak_us(), 6 * SEC);
+    }
+
+    #[test]
+    fn clock_drift_does_not_creep_across_window() {
+        let mut d = ArrivalDrawdown::new();
+        for _ in 0..16 {
+            d.observe_batch(4_050_000, &[1 * SEC; 4], false);
+        }
+        assert_eq!(d.peak_us(), 4_050_000);
     }
 }
