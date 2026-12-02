@@ -640,7 +640,7 @@ fn build_episode(rk: &str, mark: PosterMark, versions: &[MediaVersion], face: Op
 /// its own button takes (`AppMsg::HeroCtl`). The two that have a LIST (Select Version, Audio &
 /// Subtitles) are pushed as pages of this menu instead (`ItemMenuScreen::page_for`); a Select
 /// Version row with no versions to list falls back to the page's own panel.
-fn build_hero_overflow(rows: &[HeroCtl], page_for: &dyn Fn(HeroCtl) -> Option<MenuPage>) -> ItemForm {
+fn build_hero_overflow(rows: &[HeroCtl], can_play: bool, page_for: &dyn Fn(HeroCtl) -> Option<MenuPage>) -> ItemForm {
     let mut sec = FormSection::new("");
     for &ctl in rows {
         // A control moves under … only if it has a round-button face (`hero::actions` puts Watchlist and
@@ -649,10 +649,15 @@ fn build_hero_overflow(rows: &[HeroCtl], page_for: &dyn Fn(HeroCtl) -> Option<Me
             debug_assert!(false, "{ctl:?} has no face, so it cannot be an overflow row");
             continue;
         };
-        let label = label.to_str().unwrap_or_default();
+        let label = if ctl == HeroCtl::Trailer {
+            plx_ui::widgets::play_trailer_verb()
+        } else {
+            label.to_str().unwrap_or_default()
+        };
         // a control with a page here (Select Version, Audio & Subtitles) is a drill-in; every other is a command
         let kind = page_for(ctl).map_or(RowKind::Button, RowKind::Nav);
-        sec = sec.item(ItemRow::Hero(ctl), kind, Action::Hero(ctl), Row::new(label).licon(icon));
+        sec = sec.item(ItemRow::Hero(ctl), kind, Action::Hero(ctl), Row::new(label).licon(icon))
+            .disabled(!can_play && ctl.starts_playback());
     }
     Form::new().section(sec)
 }
@@ -832,7 +837,7 @@ impl PageSource<'_> {
             }
             ItemMenuKind::Episode { mark, versions } => build_episode(&arg.rk, *mark, versions, self.face),
             ItemMenuKind::Season { mark, .. } => build_season(&arg.rk, *mark, self.face),
-            ItemMenuKind::HeroOverflow { rows, .. } => build_hero_overflow(rows, &|ctl| self.page_for(ctl)),
+            ItemMenuKind::HeroOverflow { rows, .. } => build_hero_overflow(rows, self.hero.map_or(true, |h| h.can_play), &|ctl| self.page_for(ctl)),
             ItemMenuKind::Catalog { state } => {
                 let guid = arg.catalog.as_ref().map_or("", |c| c.guid.as_str());
                 let kind = arg.catalog.as_ref().map_or(plx_data::watchlist::model::Kind::Movie, |c| c.kind);
@@ -1244,7 +1249,12 @@ impl<H: AppLike> Focusable<H> for ItemMenuScreen {
     /// ([`ItemMenuArg::rk`], captured at open): a row (Play, Mark watched, Remove from Deck, a Watchlist
     /// write) acts on THAT title, so a press names it. A Catalog menu (a Watchlist tile no server holds)
     /// has no ratingKey, so its rows carry no subject.
+    ///
+    /// While the delete confirmation is up its answers are the page's only elements (as `groups`
+    /// declares them), and they are named by the shared `AlertAnswers` projection: `alert.cancel` /
+    /// `alert.delete`, or the cancel slot alone on its one-answer cards.
     fn a11y(&self, key: &u32, _: &Cx<'_, H>) -> Option<A11y<'_>> {
+        if self.deletion.visible() { return self.deletion.alert_answers().a11y(*key); }
         let form = self.menu.form();
         let index = form.index_of_key(RowKey(*key))?;
         let path = match *form.id_at(index)? {
@@ -1269,9 +1279,17 @@ impl<H: AppLike> Focusable<H> for ItemMenuScreen {
         Some(if self.arg.rk.is_empty() { a } else { a.with_subject(self.arg.rk.as_str()) })
     }
     fn a11y_elems(&self, g: GroupId, _: &Cx<'_, H>, out: &mut Vec<u32>) {
+        if self.deletion.visible() {
+            self.deletion.alert_answers().elems(g, out);
+            return;
+        }
         if g == GroupId(0) {
             out.extend(self.menu.focusable());
         }
+    }
+    fn a11y_find(&self, path: &A11yPath, cx: &Cx<'_, H>) -> Option<u32> {
+        if self.deletion.visible() { return self.deletion.alert_answers().find(path); }
+        plx_ui::a11y::default_walk(self, path, cx)
     }
 }
 
@@ -1625,7 +1643,7 @@ pub(crate) mod tests {
     #[test]
     fn the_hero_overflow_menu_mirrors_the_round_buttons_it_replaces() {
         let rows = [HeroCtl::GoToShow, HeroCtl::Restart, HeroCtl::Version, HeroCtl::AudioSubtitles];
-        let menu = built(super::build_hero_overflow(&rows, &|_| None));
+        let menu = built(super::build_hero_overflow(&rows, true, &|_| None));
         assert_eq!(menu.ids(), rows.map(ItemRow::Hero), "a row's identity is its control");
         for ctl in rows {
             assert_eq!(menu.action(ItemRow::Hero(ctl)), Action::Hero(ctl), "a row's action is its control");
@@ -1638,6 +1656,19 @@ pub(crate) mod tests {
         }
         // two rows or more: the menu never stands for a single item either
         assert!(menu.ids().len() >= 2);
+    }
+
+    #[test]
+    fn the_hero_overflow_menu_renders_play_trailer_with_icon_and_driver_gate() {
+        let rows = [HeroCtl::Restart, HeroCtl::Trailer];
+        let enabled = built(super::build_hero_overflow(&rows, true, &|_| None));
+        let trailer_row = &enabled.0.table.sections[0].rows[1];
+        assert_eq!(trailer_row.licon, Some(Icon::Trailer));
+        assert_eq!(trailer_row.label, plx_ui::widgets::play_trailer_verb());
+        assert!(!trailer_row.disabled);
+
+        let disabled = built(super::build_hero_overflow(&rows, false, &|_| None));
+        assert!(disabled.0.table.sections[0].rows[1].disabled);
     }
 
     /// The hold / item menu's Play from Start and Play Version rows wear the hero buttons' icons.
@@ -3038,7 +3069,7 @@ pub(crate) mod tests {
         .unwrap_or_default()
     }
 
-    fn tick(menu: &mut ItemMenuScreen, ms: &mut u32, n: usize) {
+    pub(super) fn tick(menu: &mut ItemMenuScreen, ms: &mut u32, n: usize) {
         for _ in 0..n {
             *ms += 16;
             step_ev(menu, &ScreenEvent::Tick(Tick { ms: *ms, dt_us: 16_667 }));
@@ -3314,6 +3345,30 @@ pub(crate) mod tests {
             assert!(!out.iter().any(|e| matches!(e.fx, Fx::App(_))), "nothing reaches the app runner");
             assert_eq!(depth(&menu), 0, "{want:?}: no page");
         }
+        // Play Trailer closes the menu and hands HeroCtl::Trailer back on the opening anchor.
+        let mut trailer_arg = card_arg(&item(3, PosterMark::None), false);
+        trailer_arg.anchor = anchor;
+        trailer_arg.kind = ItemMenuKind::HeroOverflow {
+            rows: vec![HeroCtl::Restart, HeroCtl::Trailer],
+            opener: plx_machine::machine::InstanceId(4),
+            page: trailer_arg.rk.clone(),
+            delete: None,
+        };
+        let mut trailer_menu = ItemMenuScreen::new(EntryId(7), trailer_arg);
+        trailer_menu.build_rows(test_store().view(), DeckPress::Play);
+        let out = press_row(&mut trailer_menu, ItemRow::Hero(HeroCtl::Trailer));
+        assert!(dismisses(&out), "Trailer: the menu closes");
+        assert!(
+            out.iter().any(|e| matches!(
+                &e.fx,
+                Fx::Deliver(
+                    MachineId::Instance(plx_machine::machine::InstanceId(4)),
+                    Delivery::Screen(ScreenEvent::App(AppMsg::HeroCtl { ctl: HeroCtl::Trailer, anchor: got })),
+                ) if *got == anchor
+            )),
+            "Trailer: the opening page is handed HeroCtl::Trailer on the menu's anchor"
+        );
+        assert!(!out.iter().any(|e| matches!(e.fx, Fx::App(_))), "nothing reaches the app runner");
         // with nothing to list, Select Version has no page here either: the page's own panel is the way
         let mut bare = hero_menu();
         let out = press_row(&mut bare, ItemRow::Hero(HeroCtl::Version));
