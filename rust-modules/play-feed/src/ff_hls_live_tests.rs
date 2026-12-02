@@ -667,5 +667,16 @@ fn live_playlist_gap_stamps_the_first_segment_after_empty_polls_and_clamps_outag
     assert_eq!(seg14.sequence, 14);
     assert_eq!(out14.live_gap_us, LIVE_RECOVERY_MAX_GAP_US);
 
+    // When the previous batch arrived 4 s ago and demuxing took 600 ms before empty polling began,
+    // live_playlist_gap_us measures the full 4 s batch-to-batch period rather than only 3.4 s.
+    let now = std::time::Instant::now();
+    let full_period = live_playlist_gap_us(
+        Some(now - std::time::Duration::from_millis(3_400)),
+        Some(now - std::time::Duration::from_millis(4_000)),
+        4,
+        now,
+    );
+    assert_eq!(full_period, 4_000_000);
+
     crate::aq::aq_destroy(&mut *aq);
 }

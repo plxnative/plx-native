@@ -362,6 +362,7 @@ fn the_lookahead_wiring_aborts_through_the_shared_reducer_when_the_guard_is_arme
         live: false,
         live_start_skips: Default::default(),
         live_unchanged_since: None,
+        live_last_growth_at: None,
         pending_live_gap_us: 0,
         live_held_next: 0,
     };
@@ -1302,6 +1303,7 @@ fn a_zero_byte_abort_reaches_the_controller_as_an_abandoned_sample() {
         live: false,
         live_start_skips: Default::default(),
         live_unchanged_since: None,
+        live_last_growth_at: None,
         pending_live_gap_us: 0,
         live_held_next: 0,
     };

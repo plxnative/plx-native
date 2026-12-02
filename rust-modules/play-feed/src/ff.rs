@@ -4940,6 +4940,10 @@ pub struct HlsCursor {
     /// no new session; the pump holds the clock on "Buffering" once the fed media runs out); past
     /// it the read fails with [`HLS_LIVE_STALLED`] instead of polling forever.
     pub live_unchanged_since: Option<std::time::Instant>,
+    /// When the live playlist last delivered new segments; combined with `live_unchanged_since`
+    /// so [`live_playlist_gap_us`] measures the full batch-to-batch arrival period (including time
+    /// spent demuxing the previous batch) rather than only the idle polling tail.
+    pub live_last_growth_at: Option<std::time::Instant>,
     /// Longest clamped live-playlist stall gap (µs) observed since the last delivered segment;
     /// stamped onto the next delivered segment so [`crate::shared::HlsRecoveryEpoch`] rebuilds
     /// enough runway to absorb the observed upstream burst period.
@@ -5046,11 +5050,14 @@ fn hls_failure_effects(why: &'static str, pushed_any: bool) -> impl Iterator<Ite
     stalled.into_iter().chain([flag])
 }
 
-/// Elapsed time a live playlist spent returning empty refreshes before `new > 0` arrived,
-/// clamped to [`LIVE_RECOVERY_MAX_GAP_US`]. Returns `0` when the playlist grew on its first read
+/// Elapsed batch-to-batch interval (µs) for a live playlist that returned empty refreshes before
+/// `new > 0` arrived, clamped to [`LIVE_RECOVERY_MAX_GAP_US`]. Uses the earlier of
+/// `last_growth_at` and `unchanged_since` so time spent demuxing the previous batch is included
+/// in the measured burst period. Returns `0` when the playlist grew without an empty poll
 /// (no upstream wait, e.g. after a viewer pause or a full queue).
 fn live_playlist_gap_us(
     unchanged_since: Option<std::time::Instant>,
+    last_growth_at: Option<std::time::Instant>,
     new: usize,
     now: std::time::Instant,
 ) -> u64 {
@@ -5059,7 +5066,8 @@ fn live_playlist_gap_us(
     }
     unchanged_since
         .map(|since| {
-            u64::try_from(now.saturating_duration_since(since).as_micros())
+            let origin = last_growth_at.map_or(since, |g| g.min(since));
+            u64::try_from(now.saturating_duration_since(origin).as_micros())
                 .unwrap_or(u64::MAX)
                 .min(LIVE_RECOVERY_MAX_GAP_US)
         })
@@ -5519,6 +5527,7 @@ pub fn hls_cursor_open(
             live: true,
             live_start_skips: LiveStartSkipBudget::for_live(true),
             live_unchanged_since: None,
+            live_last_growth_at: None,
             pending_live_gap_us: 0,
             live_held_next: 0,
         });
@@ -5550,6 +5559,7 @@ pub fn hls_cursor_open(
         live,
         live_start_skips: LiveStartSkipBudget::for_live(live),
         live_unchanged_since: None,
+        live_last_growth_at: None,
         pending_live_gap_us: 0,
         live_held_next: 0,
     })
@@ -5655,9 +5665,17 @@ fn hls_cursor_next(
             cursor.ended = refresh.end_list;
             if cursor.live && !cursor.ended {
                 let now = std::time::Instant::now();
-                let gap_us = live_playlist_gap_us(cursor.live_unchanged_since, new, now);
+                let gap_us = live_playlist_gap_us(
+                    cursor.live_unchanged_since,
+                    cursor.live_last_growth_at,
+                    new,
+                    now,
+                );
                 if gap_us > 0 {
                     cursor.pending_live_gap_us = cursor.pending_live_gap_us.max(gap_us);
+                }
+                if new > 0 {
+                    cursor.live_last_growth_at = Some(now);
                 }
                 if live_playlist_stalled(&mut cursor.live_unchanged_since,
                     new, now, live_stall_limit(cursor.target_duration_secs)) {

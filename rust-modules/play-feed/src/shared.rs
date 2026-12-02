@@ -26,6 +26,11 @@ pub const SPEED_AUDIO_OK: u8 = 1;
 /// The pipeline reported something else than the declared 48 kHz stereo.
 pub const SPEED_AUDIO_BAD: u8 = 2;
 
+/// One live-playlist poll interval (matches `ff::LIVE_POLL`, 500 ms) added on top of an observed
+/// live burst period and batch acquisition cost so recovery does not resume right at the edge of
+/// the next refresh boundary.
+const LIVE_RECOVERY_POLL_MARGIN_US: i64 = 500_000;
+
 /// Exact conservation certificate accumulated while the native media clock is held.
 ///
 /// For completed acquisitions `(A_i, D_i)`, `debt` is `Σ(A_i-D_i)` and `runway` is
@@ -39,6 +44,8 @@ pub struct HlsRecoveryEpoch {
     pub completed: u64,
     pub debt_us: i64,
     pub runway_us: i64,
+    live_burst_us: i64,
+    acquired_us: i64,
 }
 
 impl HlsRecoveryEpoch {
@@ -48,6 +55,8 @@ impl HlsRecoveryEpoch {
             completed: 0,
             debt_us: 0,
             runway_us: 0,
+            live_burst_us: 0,
+            acquired_us: 0,
         }
     }
 
@@ -65,13 +74,25 @@ impl HlsRecoveryEpoch {
         let acquisition_us = i64::try_from(acquisition_us).unwrap_or(i64::MAX);
         let media_us = i64::try_from(media.as_micros()).unwrap_or(i64::MAX);
         let live_gap_us = i64::try_from(live_gap_us).unwrap_or(i64::MAX);
-        // Live playlist stall gaps raise the runway floor so recovery rebuilds enough buffer to
-        // absorb the observed upstream burst period, without entering `debt_us` (a 1.0x real-time
-        // live producer cannot pay down wall-clock inter-arrival time faster than 1x).
+        self.acquired_us = self.acquired_us.saturating_add(acquisition_us);
+        if live_gap_us > 0 {
+            self.live_burst_us = self.live_burst_us.max(live_gap_us);
+        }
+        // Live playlist burst gaps raise the runway floor to cover one observed burst period plus
+        // the recovery batch's fetch/demux cost and one poll interval, without entering `debt_us`
+        // (a 1.0x real-time live producer cannot pay down wall-clock inter-arrival time faster
+        // than 1x).
+        let live_floor_us = if self.live_burst_us > 0 {
+            self.live_burst_us
+                .saturating_add(self.acquired_us)
+                .saturating_add(LIVE_RECOVERY_POLL_MARGIN_US)
+        } else {
+            0
+        };
         self.runway_us = self
             .runway_us
             .max(self.debt_us.saturating_add(acquisition_us))
-            .max(live_gap_us);
+            .max(live_floor_us);
         self.debt_us = self
             .debt_us
             .saturating_add(acquisition_us)
@@ -2961,15 +2982,45 @@ mod tests {
         let r = s.hls_recovery();
         assert_eq!(r.completed, 1);
         assert!(r.debt_us <= 0, "playlist wait must not poison 1.0x live debt: {}", r.debt_us);
-        assert_eq!(r.runway_us, 8_000_000);
+        assert_eq!(r.runway_us, 8_596_000);
         assert!(!r.ready(2_000_000_000), "2 s playable must not release an 8 s burst recovery");
-        assert!(!r.ready(6_000_000_000), "6 s playable must still hold below 8 s runway");
+        assert!(!r.ready(8_000_000_000), "8 s playable must still hold below burst + demux + poll runway");
 
-        // Subsequent segments in the burst (no additional wait) build playable buffer until >= 8 s.
+        // Subsequent segments in the burst (no additional wait) build playable buffer until >= runway.
         for _ in 0..3 {
             s.observe_hls_recovery_with_live_gap(96_000, Duration::from_secs(2), 0);
         }
-        assert!(s.hls_recovery().ready(8_000_000_000), "8 s playable releases the hold");
+        assert!(s.hls_recovery().ready(9_000_000_000), "9 s playable releases the hold");
+    }
+
+    #[test]
+    fn hls_recovery_live_burst_includes_batch_demux_and_poll_headroom() {
+        let s = Shared::new();
+        s.begin_hls_recovery();
+
+        // Reproduce 1080p Live TV with 4 s upstream bursts (Videobel / RTR) where each 1 s cut
+        // takes ~170 ms to demux on ARMv7: a single 4 s batch leaves negative margin against the
+        // next 4 s arrival + 680 ms demux + 500 ms poll interval, so recovery must hold past 4 s.
+        s.observe_hls_recovery_with_live_gap(170_000, Duration::from_secs(1), 4_000_000);
+        for _ in 0..3 {
+            s.observe_hls_recovery_with_live_gap(170_000, Duration::from_secs(1), 0);
+        }
+        let r = s.hls_recovery();
+        assert!(
+            !r.ready(4_040_000_000),
+            "4.04 s playable must not resume into a 4 s burst + 680 ms demux + 500 ms poll cycle (runway={}us)",
+            r.runway_us
+        );
+
+        // Once the next batch lands and brings playable buffer to 6 s, recovery releases cleanly.
+        for _ in 0..2 {
+            s.observe_hls_recovery_with_live_gap(170_000, Duration::from_secs(1), 0);
+        }
+        assert!(
+            s.hls_recovery().ready(6_000_000_000),
+            "6 s playable covers 4 s burst + demux + poll headroom (runway={}us)",
+            s.hls_recovery().runway_us
+        );
     }
 
     #[test]
