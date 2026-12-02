@@ -26,26 +26,27 @@ pub const SPEED_AUDIO_OK: u8 = 1;
 /// The pipeline reported something else than the declared 48 kHz stereo.
 pub const SPEED_AUDIO_BAD: u8 = 2;
 
-/// One live-playlist poll interval (matches `ff::LIVE_POLL`, 500 ms) added on top of an observed
-/// live burst period and batch acquisition cost so recovery does not resume right at the edge of
-/// the next refresh boundary.
-const LIVE_RECOVERY_POLL_MARGIN_US: i64 = 500_000;
+/// Starfish decoder decode-ahead prime threshold in microseconds (`PRIME_NS = 700_000_000 ns`).
+/// Both `hls_buffered_ms()` and `try_prime`'s playable buffer measure `demuxed_tail - playhead`,
+/// which includes this unspendable remnant inside the decoder, so live drawdown floors add it.
+const PRIME_US: i64 = crate::native_executor::PRIME_NS / 1_000;
 
 /// Exact conservation certificate accumulated while the native media clock is held.
 ///
 /// For completed acquisitions `(A_i, D_i)`, `debt` is `Σ(A_i-D_i)` and `runway` is
-/// `max_i(P_{i-1}+A_i)`, where `P` is that running debt.  A recovery epoch may resume only after
+/// `max_i(P_{i-1}+A_i)`, where `P` is that running debt. A recovery epoch may resume only after
 /// at least one complete segment, once the debt has closed and the playable reserve covers the
-/// largest prefix cost.  Unlike the ABR acquisition bag, this state starts at each actual pause
-/// and is discarded at Play, so an old slow segment can never raise the next pause's floor.
+/// largest prefix cost (and, for live HLS, any active `hls_live_drawdown_us` publication peak plus
+/// `PRIME_US` and any pre-pause clock debt). Unlike the ABR acquisition bag, this state starts at
+/// each actual pause and is discarded at Play, so an old slow segment can never raise the next
+/// pause's floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HlsRecoveryEpoch {
     pub active: bool,
     pub completed: u64,
     pub debt_us: i64,
     pub runway_us: i64,
-    live_burst_us: i64,
-    acquired_us: i64,
+    pub pre_pause_debt_us: i64,
 }
 
 impl HlsRecoveryEpoch {
@@ -55,44 +56,29 @@ impl HlsRecoveryEpoch {
             completed: 0,
             debt_us: 0,
             runway_us: 0,
-            live_burst_us: 0,
-            acquired_us: 0,
+            pre_pause_debt_us: 0,
         }
     }
 
     fn begin(&mut self) {
+        self.begin_with_debt(0);
+    }
+
+    fn begin_with_debt(&mut self, pre_pause_debt_us: i64) {
         *self = Self {
             active: true,
+            pre_pause_debt_us: pre_pause_debt_us.max(0),
             ..Self::idle()
         };
     }
 
-    fn observe(&mut self, acquisition_us: u64, media: std::time::Duration, live_gap_us: u64) {
+    fn observe(&mut self, acquisition_us: u64, media: std::time::Duration) {
         if !self.active {
             return;
         }
         let acquisition_us = i64::try_from(acquisition_us).unwrap_or(i64::MAX);
         let media_us = i64::try_from(media.as_micros()).unwrap_or(i64::MAX);
-        let live_gap_us = i64::try_from(live_gap_us).unwrap_or(i64::MAX);
-        self.acquired_us = self.acquired_us.saturating_add(acquisition_us);
-        if live_gap_us > 0 {
-            self.live_burst_us = self.live_burst_us.max(live_gap_us);
-        }
-        // Live playlist burst gaps raise the runway floor to cover one observed burst period plus
-        // the recovery batch's fetch/demux cost and one poll interval, without entering `debt_us`
-        // (a 1.0x real-time live producer cannot pay down wall-clock inter-arrival time faster
-        // than 1x).
-        let live_floor_us = if self.live_burst_us > 0 {
-            self.live_burst_us
-                .saturating_add(self.acquired_us)
-                .saturating_add(LIVE_RECOVERY_POLL_MARGIN_US)
-        } else {
-            0
-        };
-        self.runway_us = self
-            .runway_us
-            .max(self.debt_us.saturating_add(acquisition_us))
-            .max(live_floor_us);
+        self.runway_us = self.runway_us.max(self.debt_us.saturating_add(acquisition_us));
         self.debt_us = self
             .debt_us
             .saturating_add(acquisition_us)
@@ -100,11 +86,29 @@ impl HlsRecoveryEpoch {
         self.completed = self.completed.saturating_add(1);
     }
 
-    pub fn ready(self, playable_ns: i64) -> bool {
+    /// Required playable reserve (microseconds) before releasing an automatic rebuffer hold.
+    /// For VOD (`live_drawdown_us == 0`), equals the per-hold download conservation `runway_us`.
+    /// For live HLS (`live_drawdown_us > 0`), takes `max(runway_us, live_drawdown_us + PRIME_US + pre_pause_debt_us)`.
+    pub fn effective_runway_us(self, live_drawdown_us: u64) -> i64 {
+        if live_drawdown_us == 0 {
+            return self.runway_us;
+        }
+        let live_floor_us = i64::try_from(live_drawdown_us)
+            .unwrap_or(i64::MAX)
+            .saturating_add(PRIME_US)
+            .saturating_add(self.pre_pause_debt_us);
+        self.runway_us.max(live_floor_us)
+    }
+
+    pub fn ready_for_live(self, playable_ns: i64, live_drawdown_us: u64) -> bool {
         self.active
             && self.completed > 0
             && self.debt_us <= 0
-            && playable_ns.max(0) / 1_000 >= self.runway_us
+            && playable_ns.max(0) / 1_000 >= self.effective_runway_us(live_drawdown_us)
+    }
+
+    pub fn ready(self, playable_ns: i64) -> bool {
+        self.ready_for_live(playable_ns, 0)
     }
 }
 
@@ -484,6 +488,9 @@ pub struct Shared {
     /// was the source of repeated freeze/catch-up on an otherwise stable stream. Zero leaves the
     /// decoder's ordinary prime threshold in charge.
     pub hls_prime_runway_ms: AtomicI64,
+    /// Latest live HLS playlist publication drawdown peak plus poll margin (µs), published by the
+    /// demux worker (`DemuxEffect::LiveDrawdownUs`); `0` for VOD.
+    pub hls_live_drawdown_us: AtomicU64,
     /// Demux -> main request to stop the internal media clock before a projected fetch overrun
     /// turns into freeze/catch-up. This is not the user's pause state; feeding continues.
     pub hls_rebuffer_requested: AtomicBool,
@@ -820,6 +827,7 @@ impl Shared {
             hls_audio_tail_ns: AtomicI64::new(-1),
             hls_audio_expected: AtomicBool::new(false),
             hls_prime_runway_ms: AtomicI64::new(0),
+            hls_live_drawdown_us: AtomicU64::new(0),
             hls_rebuffer_requested: AtomicBool::new(false),
             hls_rebuffer_request_tail_ns: AtomicI64::new(-1),
             hls_rebuffering: AtomicBool::new(false),
@@ -1191,6 +1199,7 @@ impl Shared {
         self.hls_audio_tail_ns.store(-1, Ordering::Relaxed);
         self.hls_audio_expected.store(false, Ordering::Relaxed);
         self.hls_prime_runway_ms.store(0, Ordering::Relaxed);
+        self.hls_live_drawdown_us.store(0, Ordering::Relaxed);
         self.hls_rebuffer_requested.store(false, Ordering::Relaxed);
         self.hls_rebuffer_request_tail_ns
             .store(-1, Ordering::Relaxed);
@@ -1221,22 +1230,11 @@ impl Shared {
 
     /// Credit exactly one fully downloaded, validated and enqueued segment from the active rung.
     pub fn observe_hls_recovery(&self, acquisition_us: u64, media: std::time::Duration) {
-        self.observe_hls_recovery_with_live_gap(acquisition_us, media, 0);
-    }
-
-    /// Credit one completed segment together with any live-playlist inter-arrival stall (`live_gap_us`)
-    /// observed before that segment appeared in the playlist.
-    pub fn observe_hls_recovery_with_live_gap(
-        &self,
-        acquisition_us: u64,
-        media: std::time::Duration,
-        live_gap_us: u64,
-    ) {
         self.hls_clock
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .recovery
-            .observe(acquisition_us, media, live_gap_us);
+            .observe(acquisition_us, media);
     }
 
     pub fn hls_recovery(&self) -> HlsRecoveryEpoch {
@@ -1322,7 +1320,11 @@ impl Shared {
     /// segment committed in the call window is retained if Pause succeeds and discarded if it is
     /// refused, so the first useful recovery object can no longer disappear between two flags.
     pub fn prepare_hls_rebuffer_pause(&self) -> Option<u64> {
-        self.prepare_rebuffer_pause(ClockHold::Rebuffer)
+        self.prepare_hls_rebuffer_pause_with_debt(0)
+    }
+
+    pub fn prepare_hls_rebuffer_pause_with_debt(&self, pre_pause_debt_us: i64) -> Option<u64> {
+        self.prepare_rebuffer_pause(ClockHold::Rebuffer, pre_pause_debt_us)
     }
 
     /// The same internal Pause for a PROGRESSIVE stream that ran out of media. Everything the HLS
@@ -1331,10 +1333,10 @@ impl Shared {
     /// HLS segments a progressive stream does not have. `now_ms` stamps the hold
     /// ([`ClockHold::ProgressiveRebuffer`]).
     pub fn prepare_progressive_rebuffer_pause(&self, now_ms: u32) -> Option<u64> {
-        self.prepare_rebuffer_pause(ClockHold::ProgressiveRebuffer { since_ms: now_ms })
+        self.prepare_rebuffer_pause(ClockHold::ProgressiveRebuffer { since_ms: now_ms }, 0)
     }
 
-    fn prepare_rebuffer_pause(&self, hold: ClockHold) -> Option<u64> {
+    fn prepare_rebuffer_pause(&self, hold: ClockHold, pre_pause_debt_us: i64) -> Option<u64> {
         let mut clock = self.hls_clock.lock().unwrap_or_else(|e| e.into_inner());
         // Trial and Pause spend the same reserve. Whichever reserves this mutex first owns it; the
         // loser retries after the transaction settles instead of creating two physical clocks.
@@ -1346,7 +1348,7 @@ impl Shared {
         let token = clock.token();
         // An HLS hold opens its recovery epoch BEFORE the native Pause; a progressive one has none.
         if hold == ClockHold::Rebuffer {
-            clock.recovery.begin();
+            clock.recovery.begin_with_debt(pre_pause_debt_us);
         }
         clock.phase = HlsClockPhase::PauseIssuing { token, hold };
         Some(token)
@@ -2600,14 +2602,14 @@ mod tests {
     fn recovery_closes_the_actual_pause_epoch_not_a_permutation_of_history() {
         let mut epoch = HlsRecoveryEpoch::idle();
         epoch.begin();
-        epoch.observe(2_500_000, std::time::Duration::from_secs(2), 0);
+        epoch.observe(2_500_000, std::time::Duration::from_secs(2));
         assert_eq!(epoch.debt_us, 500_000);
         assert!(
             !epoch.ready(20_000_000_000),
             "reserve alone cannot erase an open acquisition debt"
         );
 
-        epoch.observe(1_500_000, std::time::Duration::from_secs(2), 0);
+        epoch.observe(1_500_000, std::time::Duration::from_secs(2));
         assert_eq!(epoch.debt_us, 0);
         assert_eq!(epoch.runway_us, 2_500_000);
         assert!(
@@ -2621,11 +2623,11 @@ mod tests {
     fn a_new_hold_carries_no_debt_from_an_old_slow_segment() {
         let mut epoch = HlsRecoveryEpoch::idle();
         epoch.begin();
-        epoch.observe(9_000_000, std::time::Duration::from_secs(2), 0);
+        epoch.observe(9_000_000, std::time::Duration::from_secs(2));
         assert_eq!(epoch.debt_us, 7_000_000);
 
         epoch.begin();
-        epoch.observe(500_000, std::time::Duration::from_secs(2), 0);
+        epoch.observe(500_000, std::time::Duration::from_secs(2));
         assert_eq!(epoch.completed, 1);
         assert_eq!(epoch.debt_us, -1_500_000);
         assert_eq!(epoch.runway_us, 500_000);
@@ -2971,56 +2973,63 @@ mod tests {
     }
 
     #[test]
-    fn hls_recovery_live_gap_holds_past_a_single_fast_lan_segment_without_poisoning_debt() {
+    fn live_drawdown_runway_composes_publication_prime_and_pre_pause_debt_without_poisoning_debt() {
         let s = Shared::new();
-        s.begin_hls_recovery();
+        let pause = s.prepare_hls_rebuffer_pause_with_debt(402_000).expect("reserve pause");
+        assert_eq!(s.complete_hls_rebuffer_pause(pause, true), HlsPauseCompletion::Accepted);
 
-        // Reproduce a bursty Live TV channel on LAN: 8 s waiting for the playlist to grow, then a
-        // 2 s segment downloaded in 96 ms. Transfer debt is negative (-1904 ms), but runway must
-        // hold for the 8 s observed playlist gap so playback does not thrash on 1 segment.
-        s.observe_hls_recovery_with_live_gap(96_000, Duration::from_secs(2), 8_000_000);
+        // Bursty Live TV on LAN: W_pub = 4.5 s (4.0 s burst + 0.5 s poll margin), PRIME = 0.7 s,
+        // pre_pause_debt = 0.402 s => effective_runway_us = 5.602 s.
+        s.observe_hls_recovery(96_000, Duration::from_secs(2));
         let r = s.hls_recovery();
-        assert_eq!(r.completed, 1);
-        assert!(r.debt_us <= 0, "playlist wait must not poison 1.0x live debt: {}", r.debt_us);
-        assert_eq!(r.runway_us, 8_596_000);
-        assert!(!r.ready(2_000_000_000), "2 s playable must not release an 8 s burst recovery");
-        assert!(!r.ready(8_000_000_000), "8 s playable must still hold below burst + demux + poll runway");
-
-        // Subsequent segments in the burst (no additional wait) build playable buffer until >= runway.
-        for _ in 0..3 {
-            s.observe_hls_recovery_with_live_gap(96_000, Duration::from_secs(2), 0);
-        }
-        assert!(s.hls_recovery().ready(9_000_000_000), "9 s playable releases the hold");
+        assert!(r.debt_us <= 0);
+        assert_eq!(r.runway_us, 96_000);
+        assert_eq!(r.effective_runway_us(4_500_000), 5_602_000);
+        assert!(!r.ready_for_live(2_000_000_000, 4_500_000));
+        assert!(!r.ready_for_live(5_601_000_000, 4_500_000));
+        assert!(r.ready_for_live(5_602_000_000, 4_500_000));
     }
 
     #[test]
-    fn hls_recovery_live_burst_includes_batch_demux_and_poll_headroom() {
+    fn slow_download_with_live_burst_avoids_twenty_three_second_compounding() {
         let s = Shared::new();
         s.begin_hls_recovery();
-
-        // Reproduce 1080p Live TV with 4 s upstream bursts (Videobel / RTR) where each 1 s cut
-        // takes ~170 ms to demux on ARMv7: a single 4 s batch leaves negative margin against the
-        // next 4 s arrival + 680 ms demux + 500 ms poll interval, so recovery must hold past 4 s.
-        s.observe_hls_recovery_with_live_gap(170_000, Duration::from_secs(1), 4_000_000);
-        for _ in 0..3 {
-            s.observe_hls_recovery_with_live_gap(170_000, Duration::from_secs(1), 0);
+        // 1.25x link (0.8 s download per 1.0 s cut) on a 4.0 s live burst: old cumulative formula
+        // required k*(1.0 - 0.8) >= 4.0 + 0.5 => k = 23 cuts (23.0 s). Separating publication from
+        // download gives dl_runway = 0.8 s and live_floor = 4.0 s + 0.7 s = 4.7 s -> 5 cuts (5.0 s).
+        for _ in 0..4 {
+            s.observe_hls_recovery(800_000, Duration::from_secs(1));
         }
         let r = s.hls_recovery();
-        assert!(
-            !r.ready(4_040_000_000),
-            "4.04 s playable must not resume into a 4 s burst + 680 ms demux + 500 ms poll cycle (runway={}us)",
-            r.runway_us
-        );
+        assert_eq!(r.effective_runway_us(4_000_000), 4_700_000);
+        assert!(!r.ready_for_live(4_000_000_000, 4_000_000));
+        s.observe_hls_recovery(800_000, Duration::from_secs(1));
+        assert!(s.hls_recovery().ready_for_live(5_000_000_000, 4_000_000));
+    }
 
-        // Once the next batch lands and brings playable buffer to 6 s, recovery releases cleanly.
-        for _ in 0..2 {
-            s.observe_hls_recovery_with_live_gap(170_000, Duration::from_secs(1), 0);
+    #[test]
+    fn vod_ignores_prime_and_pre_pause_debt_and_slow_download_governs_until_play() {
+        let s = Shared::new();
+        let pause = s.prepare_hls_rebuffer_pause_with_debt(402_000).expect("reserve pause");
+        assert_eq!(s.complete_hls_rebuffer_pause(pause, true), HlsPauseCompletion::Accepted);
+
+        // VOD (live_drawdown_us == 0) uses pure dl_runway_us, unaffected by PRIME_US or pre_pause_debt.
+        s.observe_hls_recovery(500_000, Duration::from_secs(2));
+        let vod = s.hls_recovery();
+        assert_eq!(vod.effective_runway_us(0), 500_000);
+        assert!(vod.ready(500_000_000));
+
+        // When download speed itself is slower than bitrate (5 s fetch for 1 s cut, followed by 5 s
+        // catch-up), dl_runway_us dominates live_drawdown_us (1.5 s) and governs for that hold.
+        s.begin_hls_recovery();
+        s.observe_hls_recovery(5_000_000, Duration::from_secs(1));
+        for _ in 0..5 {
+            s.observe_hls_recovery(200_000, Duration::from_secs(1));
         }
-        assert!(
-            s.hls_recovery().ready(6_000_000_000),
-            "6 s playable covers 4 s burst + demux + poll headroom (runway={}us)",
-            s.hls_recovery().runway_us
-        );
+        let slow = s.hls_recovery();
+        assert_eq!(slow.effective_runway_us(1_500_000), 5_000_000);
+        assert!(!slow.ready_for_live(4_000_000_000, 1_500_000));
+        assert!(slow.ready_for_live(6_000_000_000, 1_500_000));
     }
 
     #[test]

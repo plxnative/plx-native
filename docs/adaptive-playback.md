@@ -519,13 +519,22 @@ Automatic rebuffer resume requires all of:
 - Starfish accepted its ordinary decoder prime;
 - at least one complete segment landed in the current recovery epoch;
 - `P <= 0` — the epoch has repaid all acquisition time with at least as much media;
-- the whole already-playable pipeline (Starfish plus demuxed AU queues) covers `H` on every
-  expected A/V lane — or the demuxer has already parked at the AU queue byte cap or finished
-  (`aq_producer_done`), so a large `H` cannot deadlock a bounded queue. On a live playlist, an
-  observed inter-arrival stall (`refresh new=0` before growth, measured from the prior growth
-  timestamp and clamped at 12 s) also raises `H` by that burst period plus the recovery batch's
-  acquisition time and one `LIVE_POLL` interval without entering `P`, so a bursty live channel
-  rebuilds enough runway to survive the next arrival and demux cycle;
+- the whole already-playable pipeline (Starfish plus demuxed AU queues) covers `effective_runway_us` on
+  every expected A/V lane — or the demuxer has already parked at the AU queue byte cap or finished
+  (`aq_producer_done`), so a large runway cannot deadlock a bounded queue. On a live playlist, an
+  independent 64-sample circular [`ArrivalDrawdown`] (`W_pub`) tracks exact Lindley peak drawdown
+  across on-edge publication intervals (`new > 0` following an empty poll, with
+  `EXT-X-TARGETDURATION` as permanent floor and `+ 1 × LIVE_POLL` quantization margin; download-bound
+  catch-ups, pauses, and full-queue parks invalidate the anchor). The live hold floor is
+  `W_pub + PRIME_NS + pre_pause_debt_us`, combined with download conservation via
+  `max(dl_runway_us, live_floor_us)` without entering download debt `P`. If a high-bitrate live burst
+  fills the 10 MiB video queue before reaching that runway, `try_prime` lazily grants
+  `PRE_AUDIO_VIDEO_HEADROOM` (+24 MiB -> 34 MiB ceiling), logs any hard-ceiling release, and calls
+  `aq_release_headroom` once `Play` commits;
+- besides exact `B = 0` and 5-period native clock silence, segmented HLS also steps `ClockDebt`
+  (`DebtParams::SEGMENTED_HLS`, `k = 50‰`, `h = 201 ms`) whenever content reserve falls to or below
+  `PRIME_NS + 2 × 201 ms` (`1 102 ms`) outside an active ABR trial/candidate, catching slow-motion
+  starvation early and charging `pre_pause_debt_us` onto the live recovery runway;
 - the user transport is not paused;
 - Starfish accepted `Play`.
 

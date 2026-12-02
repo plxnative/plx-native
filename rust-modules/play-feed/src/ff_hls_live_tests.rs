@@ -168,7 +168,6 @@ fn decoded_segment() -> HlsSegmentOutput {
         aus: Vec::new(),
         transfer: SegmentTransfer { bytes: 0, active_us: 1, total_us: 1, audio_expected: false },
         video_width: 1920, video_height: 1080, video_tail_ns: 0, audio_tail_ns: None,
-        live_gap_us: 0,
     }
 }
 
@@ -184,13 +183,13 @@ fn a_live_cursor_skips_unprimed_segments_then_starts_and_keeps_later_failures_st
         &mut None, &mut *aq, None, |segment, _, _, _, _| {
             read.push(segment.sequence);
             match segment.sequence {
-                9 => Err(HlsExit::Failed("HLS segment has invalid video dimensions")),
+                s if s <= 9 => Err(HlsExit::Failed("HLS segment has invalid video dimensions")),
                 10 => Err(HlsExit::Failed("HLS segment does not begin with an IDR")),
                 _ => Ok(decoded_segment()),
             }
         });
     let started = result.expect("skip to the first decodable segment").unwrap();
-    assert_eq!(read, [9, 10, 11]);
+    assert_eq!(read, [9, 8, 7, 6, 5, 4, 10, 11]);
     assert_eq!(started.0.sequence, 11);
     let later = hls_read_active_with(&mut cursor, &mut net, Default::default(),
         &mut None, &mut *aq, None, |_, _, _, _, _| {
@@ -407,13 +406,13 @@ fn a_live_start_skips_a_cut_whose_idr_has_no_parameter_sets() {
         &mut None, &mut *aq, None, |segment, _, _, _, _| {
             read.push(segment.sequence);
             match segment.sequence {
-                9 => Err(HlsExit::Failed(no_pps)),
+                s if s <= 9 => Err(HlsExit::Failed(no_pps)),
                 10 => Err(HlsExit::Failed(no_sps)),
                 _ => Ok(decoded_segment()),
             }
         });
     assert_eq!(result.expect("skip to the first decodable segment").unwrap().0.sequence, 11);
-    assert_eq!(read, [9, 10, 11]);
+    assert_eq!(read, [9, 8, 7, 6, 5, 4, 10, 11]);
     crate::aq::aq_destroy(&mut *aq);
 
     // Bounded by the same budget as the other undecodable starts, and a library cursor stays strict.
@@ -587,7 +586,7 @@ fn a_live_cursor_skips_a_six_second_gop_before_failing_over() {
         },
     );
     let started = result.expect("six cuts without SPS must still prime on cut 7").unwrap();
-    assert_eq!(read, [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(read, [1, 0, 2, 3, 4, 5, 6, 7]);
     assert_eq!(started.0.sequence, 7);
     crate::aq::aq_destroy(&mut *aq);
 }
@@ -616,67 +615,131 @@ fn live_start_skip_budget_scales_with_segment_duration_and_caps_subsecond_cuts()
 }
 
 #[test]
-fn live_playlist_gap_stamps_the_first_segment_after_empty_polls_and_clamps_outages() {
+fn a_populated_live_playlist_anchors_backward_on_pre_cushion_and_requeues_deferred_cuts() {
     let mut net = net(
         vec![
             ("start.m3u8", MASTER.into()),
-            ("media.m3u8", media(12, "", false)),
-            ("media.m3u8", media(14, "", false)),
-            ("media.m3u8", media(15, "", false)),
+            ("media.m3u8", media(10, "", false)),
         ],
         Arc::new(Observer::default()),
     );
     let mut aq = crate::aq::aq_new(1024);
     let mut cursor = open(&mut aq, &mut net, LIVE_ENTRY);
+    let mut read = Vec::new();
+    let started = hls_read_active_with(
+        &mut cursor,
+        &mut net,
+        Default::default(),
+        &mut None,
+        &mut *aq,
+        None,
+        |segment, _, _, _, _| {
+            read.push(segment.sequence);
+            if matches!(segment.sequence, 6 | 7) {
+                Err(HlsExit::Failed(HLS_MISSING_IDR))
+            } else {
+                Ok(decoded_segment())
+            }
+        },
+    )
+    .expect("backward anchor should succeed on segment 5")
+    .unwrap();
+    assert_eq!(read, [7, 6, 5], "must walk backward through pre-cushion [6, 5]");
+    assert_eq!(started.0.sequence, 5);
+    assert!(cursor.live_pre_cushion.is_empty());
 
-    // Drain initial 3 segments: no empty polls happened, so live_gap_us stays 0.
-    for expected in [9, 10, 11] {
-        let (seg, out, _, _) = hls_read_active_with(
-            &mut cursor, &mut net, Default::default(), &mut None, &mut *aq, None,
-            |_, _, _, _, _| Ok(decoded_segment()),
-        ).unwrap().unwrap();
-        assert_eq!(seg.sequence, expected);
-        assert_eq!(out.live_gap_us, 0, "no empty poll preceded segment {expected}");
+    let mut delivered = vec![started.0.sequence];
+    while let Some(next) = cursor.pending.pop_front() {
+        delivered.push(next.sequence);
     }
-
-    // Simulate 8 s of empty live-playlist refreshes before 2 segments arrive together.
-    cursor.live_unchanged_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(8));
-    let (seg12, out12, _, _) = hls_read_active_with(
-        &mut cursor, &mut net, Default::default(), &mut None, &mut *aq, None,
-        |_, _, _, _, _| Ok(decoded_segment()),
-    ).unwrap().unwrap();
-    assert_eq!(seg12.sequence, 12);
-    assert!(
-        (7_500_000..=8_500_000).contains(&out12.live_gap_us),
-        "first segment after an 8 s stall carries the measured gap: {}us",
-        out12.live_gap_us
+    assert_eq!(
+        delivered,
+        [5, 6, 7, 8, 9],
+        "deferred cuts must replay contiguously in ascending order"
     );
-    let (seg13, out13, _, _) = hls_read_active_with(
-        &mut cursor, &mut net, Default::default(), &mut None, &mut *aq, None,
-        |_, _, _, _, _| Ok(decoded_segment()),
-    ).unwrap().unwrap();
-    assert_eq!(seg13.sequence, 13);
-    assert_eq!(out13.live_gap_us, 0, "later segments in the same burst carry no duplicate gap");
+    crate::aq::aq_destroy(&mut *aq);
+}
 
-    // A 30 s upstream outage clamps to LIVE_RECOVERY_MAX_GAP_US (12 s).
-    cursor.live_unchanged_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
-    let (seg14, out14, _, _) = hls_read_active_with(
-        &mut cursor, &mut net, Default::default(), &mut None, &mut *aq, None,
-        |_, _, _, _, _| Ok(decoded_segment()),
-    ).unwrap().unwrap();
-    assert_eq!(seg14.sequence, 14);
-    assert_eq!(out14.live_gap_us, LIVE_RECOVERY_MAX_GAP_US);
-
-    // When the previous batch arrived 4 s ago and demuxing took 600 ms before empty polling began,
-    // live_playlist_gap_us measures the full 4 s batch-to-batch period rather than only 3.4 s.
-    let now = std::time::Instant::now();
-    let full_period = live_playlist_gap_us(
-        Some(now - std::time::Duration::from_millis(3_400)),
-        Some(now - std::time::Duration::from_millis(4_000)),
-        4,
-        now,
+#[test]
+fn live_publication_drawdown_ignores_download_speed_and_invalidates_late_anchors() {
+    let mut net = net(
+        vec![
+            ("start.m3u8", MASTER.into()),
+            ("media.m3u8", media(12, "", false)),
+        ],
+        Arc::new(Observer::default()),
     );
-    assert_eq!(full_period, 4_000_000);
+    let mut aq = crate::aq::aq_new(1024);
+    let mut cursor = open(&mut aq, &mut net, LIVE_ENTRY);
+    let t0 = std::time::Instant::now();
+    let sec = std::time::Duration::from_secs(1);
+
+    // Cold open refresh brings initial cuts without any empty poll -> permanent 1 s target floor
+    // + 500 ms poll margin = 1.5 s, and no growth anchor is set yet.
+    assert!(observe_live_playlist_refresh(&mut cursor, &[1_000_000; 3], t0, false));
+    assert_eq!(cursor.live_edge_growth_at, None);
+    assert_eq!(cursor.live_drawdown_with_poll_margin_us(), 1_500_000);
+
+    // Empty poll stretch followed by first 4 s burst raises W_pub immediately before segment feeds.
+    assert!(!observe_live_playlist_refresh(&mut cursor, &[], t0 + sec, false));
+    assert!(cursor.live_saw_empty_poll);
+    assert!(observe_live_playlist_refresh(
+        &mut cursor,
+        &[1_000_000; 4],
+        t0 + sec * 5,
+        false
+    ));
+    assert_eq!(cursor.arrival_drawdown.peak_us(), 4_000_000);
+    assert_eq!(cursor.live_drawdown_with_poll_margin_us(), 4_500_000);
+    assert_eq!(cursor.live_edge_growth_at, Some(t0 + sec * 5));
+
+    // Next batch is preceded by an empty poll at t0 + 8.2 s (simulating 3.2 s download time on
+    // 1.25x Wi-Fi) and published at t0 + 9.0 s: dt_pub measures from prior growth (4.0 s), NOT 0.8 s.
+    assert!(!observe_live_playlist_refresh(
+        &mut cursor,
+        &[],
+        t0 + std::time::Duration::from_millis(8_200),
+        false
+    ));
+    assert!(observe_live_playlist_refresh(&mut cursor, &[1_000_000; 4], t0 + sec * 9, false));
+    assert_eq!(cursor.arrival_drawdown.peak_us(), 4_000_000);
+
+    // Download-bound growth WITHOUT a preceding empty poll (e.g. arrived late at t0 + 14.0 s) must
+    // invalidate live_edge_growth_at rather than anchoring a late timestamp.
+    assert!(observe_live_playlist_refresh(
+        &mut cursor,
+        &[1_000_000; 4],
+        t0 + sec * 14,
+        false
+    ));
+    assert_eq!(cursor.live_edge_growth_at, None);
+
+    // Subsequent empty poll starting at t0 + 14.5 s and landing at t0 + 17.5 s measures empty_wait
+    // (3.0 s) with reset_before=true rather than computing 17.5 - 14.0 = 3.5 s from a late anchor.
+    assert!(!observe_live_playlist_refresh(
+        &mut cursor,
+        &[],
+        t0 + std::time::Duration::from_millis(14_500),
+        false
+    ));
+    assert!(observe_live_playlist_refresh(
+        &mut cursor,
+        &[1_000_000; 3],
+        t0 + std::time::Duration::from_millis(17_500),
+        false
+    ));
+    assert_eq!(cursor.live_edge_growth_at, Some(t0 + std::time::Duration::from_millis(17_500)));
+
+    // Viewer pause or full-queue park invalidates the on-edge anchor without erasing peak_us().
+    assert!(!observe_live_playlist_refresh(&mut cursor, &[], t0 + sec * 18, true));
+    assert_eq!(cursor.live_edge_growth_at, None);
+    assert!(!cursor.live_saw_empty_poll);
+    cursor.live_edge_growth_at = Some(t0 + sec * 19);
+    cursor.live_saw_empty_poll = true;
+    cursor.invalidate_live_publication_anchor();
+    assert_eq!(cursor.live_edge_growth_at, None);
+    assert!(!cursor.live_saw_empty_poll);
+    assert_eq!(cursor.arrival_drawdown.peak_us(), 4_000_000);
 
     crate::aq::aq_destroy(&mut *aq);
 }

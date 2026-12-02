@@ -276,6 +276,12 @@ impl NativePrepared {
 pub fn drain_aq(eng: &mut Engine) {
     drain_one(eng.aq_video.as_mut());
     drain_one(eng.aq_audio.as_mut());
+    if eng.hls_video_headroom_granted {
+        if let Some(q) = eng.aq_video.as_mut() {
+            aq::aq_release_headroom(&mut **q);
+        }
+        eng.hls_video_headroom_granted = false;
+    }
     eng.pending_video = None;
     eng.pending_audio = None;
 }
@@ -487,6 +493,8 @@ pub fn launch_native_open(
         flushed: false,
         presentation_rearm_pending: false,
         progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+        hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+        hls_video_headroom_granted: false,
         max_fed_video_pts: 0,
         max_fed_audio_pts: 0,
         audio_start_fp: None,
@@ -1363,6 +1371,7 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         accepted_vbuf >= PRIME_VIDEO_MAX_NS
     };
     let recovery = shared.hls_recovery();
+    let live_drawdown_us = shared.hls_live_drawdown_us.load(Ordering::Acquire);
     // A downshift has no discretionary trial reserve, yet it can queue candidate AUs while an
     // internal hold is active. Validate one seqlock generation around the ENTIRE tail/decoder/
     // recovery snapshot: an odd or changed value means candidate publication overlapped it. A
@@ -1383,22 +1392,41 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     };
     let vq = aq::queue_ptr(&mut eng.aq_video);
     let aq_audio = aq::queue_ptr(&mut eng.aq_audio);
-    let queue_parked = aq::aq_would_park(vq) || aq::aq_would_park(aq_audio);
     let producer_done = aq::aq_producer_done(vq);
+    let playable_rebuffer = if audio_expected {
+        playable_vbuf.min(playable_abuf)
+    } else {
+        playable_vbuf
+    };
+    let effective_runway_us = recovery.effective_runway_us(live_drawdown_us);
+    let recovery_ready = recovery.ready_for_live(playable_rebuffer, live_drawdown_us);
+    if prime_kind == HlsPrimeKind::Rebuffer
+        && !producer_done
+        && !recovery_ready
+        && aq::aq_would_park(vq)
+        && !eng.hls_video_headroom_granted
+    {
+        // High-bitrate Live TV bursts (e.g. 20 Mbps 4K over a >3 s cycle) can fill the base
+        // 10 MiB video queue before accumulating W_pub + PRIME; lazily grant the established
+        // 24 MiB ceiling and release it back to drain as soon as Play commits.
+        aq::aq_set_headroom(vq, crate::ff::PRE_AUDIO_VIDEO_HEADROOM);
+        eng.hls_video_headroom_granted = true;
+        plx_base::eventlog::log(&format!(
+            "hls: rebuffer video headroom granted vq={}B cap={}B playable={}ms need={}ms",
+            aq::aq_bytes(vq),
+            aq::aq_cap(vq),
+            playable_rebuffer / 1_000_000,
+            effective_runway_us / 1_000,
+        ));
+    }
+    let queue_parked = aq::aq_would_park(vq) || aq::aq_would_park(aq_audio);
     let boundary_ready = match prime_kind {
-        HlsPrimeKind::Rebuffer => {
-            let playable = if audio_expected {
-                playable_vbuf.min(playable_abuf)
-            } else {
-                playable_vbuf
-            };
-            // A bursty live runway (or a slow segment on a high-bitrate stream) can exceed what
-            // fits in the paused native sink + AU queues: once a queue is at its byte cap the
-            // demuxer is parked and no further media can arrive until Play. Releasing on
-            // `queue_parked` (with `decoder_ready` below) or `producer_done` avoids deadlock.
-            recovery.ready(playable) || queue_parked || producer_done
-        }
-        HlsPrimeKind::Fresh => balanced_runway_ready,
+        // A bursty live runway (or a slow segment on a high-bitrate stream) can exceed even the
+        // headroom-raised queue capacity: once a queue is at its hard byte cap the demuxer is
+        // parked and no further media can arrive until Play. Releasing on `queue_parked` (with
+        // `decoder_ready` below) or `producer_done` avoids deadlock.
+        HlsPrimeKind::Rebuffer => recovery_ready || queue_parked || producer_done,
+        HlsPrimeKind::Fresh => balanced_runway_ready || queue_parked || producer_done,
         // A viewer Resume continues an existing timeline, not a replay of every acquisition
         // since the rung was selected. That historical worst-permutation reserve can exceed
         // native + AU queue capacity (#1216); no further media can arrive until Play. Keep the
@@ -1453,6 +1481,10 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
                 if resume_acb {
                     (hooks.mirror_playstate)(mt, eng.stage, true);
                 }
+                if eng.hls_video_headroom_granted {
+                    aq::aq_release_headroom(vq);
+                    eng.hls_video_headroom_granted = false;
+                }
                 eng.prime_play = false;
                 shared.seeking.store(false, Ordering::Relaxed); // playback resumed at the new position → HUD spinner off
                 if let Some(seek) = landing {
@@ -1470,14 +1502,30 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
                         crate::shared::vclock_ms().wrapping_sub(since_ms),
                     ));
                 } else if prime_kind == HlsPrimeKind::Rebuffer {
-                    plx_base::eventlog::log(&format!(
-                        "primed: v={}ms a={}ms recovery_n={} debt={}ms runway={}ms -> Play",
-                        playable_vbuf / 1_000_000,
-                        playable_abuf / 1_000_000,
-                        recovery.completed,
-                        recovery.debt_us / 1_000,
-                        recovery.runway_us / 1_000,
-                    ));
+                    if !recovery_ready && queue_parked && !producer_done {
+                        let short_ms = (effective_runway_us - playable_rebuffer.max(0) / 1_000).max(0) / 1_000;
+                        plx_base::eventlog::log(&format!(
+                            "primed: v={}ms a={}ms recovery_n={} debt={}ms runway={}ms live_w={}ms reason=queue_ceiling vq={}B short={}ms -> Play",
+                            playable_vbuf / 1_000_000,
+                            playable_abuf / 1_000_000,
+                            recovery.completed,
+                            recovery.debt_us / 1_000,
+                            effective_runway_us / 1_000,
+                            live_drawdown_us / 1_000,
+                            aq::aq_bytes(vq),
+                            short_ms,
+                        ));
+                    } else {
+                        plx_base::eventlog::log(&format!(
+                            "primed: v={}ms a={}ms recovery_n={} debt={}ms runway={}ms live_w={}ms -> Play",
+                            playable_vbuf / 1_000_000,
+                            playable_abuf / 1_000_000,
+                            recovery.completed,
+                            recovery.debt_us / 1_000,
+                            effective_runway_us / 1_000,
+                            live_drawdown_us / 1_000,
+                        ));
+                    }
                 } else {
                     plx_base::eventlog::log(&format!(
                         "primed: v={}ms a={}ms runway={}ms -> Play",
