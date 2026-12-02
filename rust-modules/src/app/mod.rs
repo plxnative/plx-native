@@ -483,7 +483,7 @@ unsafe fn run_and_shutdown(app: &mut App) -> Exit {
     let failed = finish_recording(&mut app.rec, bridge.landgate())
         || bridge.controlled_failure().is_some();
     app.glass.sources.borrow_mut().clear();
-    app.theme_music.stop_immediate();
+    app.theme_music.shutdown();
     let release = run::shutdown(&mut app.player.session, &mut app.adapters.player, &*app.surface);
     // The crash-channel guard is the one `Drop` that persists something (it closes the capture
     // backend and removes its database), so it runs here explicitly: nothing drops the `App`.

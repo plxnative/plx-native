@@ -282,7 +282,7 @@ fn run_audio_worker<D>(
 
 struct SdlWorker {
     tx: Option<Sender<AudioCmd>>,
-    _handle: JoinHandle<()>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl SdlWorker {
@@ -300,13 +300,26 @@ impl SdlWorker {
                 || plx_base::eventlog::log("theme-music: audio open failed"),
             );
         })?;
-        Some(Self { tx: Some(tx), _handle: handle })
+        Some(Self { tx: Some(tx), handle: Some(handle) })
     }
 
     fn send(&self, cmd: AudioCmd) {
         if let Some(ref tx) = self.tx {
             let _ = tx.send(cmd);
         }
+    }
+
+    fn shutdown(&mut self) {
+        drop(self.tx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SdlWorker {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -423,6 +436,16 @@ impl ThemeAudioSink {
         }
     }
 
+    /// Stop playback immediately and join the audio worker so no SDL audio calls race `SDL_Quit`.
+    pub fn shutdown(&mut self) {
+        self.stop_immediate();
+        if let Backend::Sdl { worker, .. } = &mut self.backend {
+            if let Some(mut w) = worker.take() {
+                w.shutdown();
+            }
+        }
+    }
+
     /// Whether an active track or fade is currently open.
     pub fn is_active(&self) -> bool {
         match &self.backend {
@@ -443,7 +466,7 @@ impl ThemeAudioSink {
 
 impl Drop for ThemeAudioSink {
     fn drop(&mut self) {
-        self.stop_immediate();
+        self.shutdown();
     }
 }
 

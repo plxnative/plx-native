@@ -115,6 +115,7 @@ pub(crate) fn execute_resource_command(
             if matches!(
                 request.act,
                 plx_screens::registry::ItemMenuAction::Play(_)
+                    | plx_screens::registry::ItemMenuAction::PlayFromStart(_)
                     | plx_screens::registry::ItemMenuAction::PlayTrailer { .. }
             ) {
                 app.theme_music.stop_immediate();

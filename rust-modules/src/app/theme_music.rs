@@ -52,6 +52,11 @@ impl ThemeMusicController {
         }
     }
 
+    pub(crate) fn shutdown(&mut self) {
+        self.stop_immediate();
+        self.sink.shutdown();
+    }
+
     pub(crate) fn tick(
         &mut self,
         pages: &Dispatcher<AppHost>,
@@ -167,22 +172,26 @@ impl ThemeMusicController {
 }
 
 fn desired_theme(pages: &Dispatcher<AppHost>, meta: MetadataView<'_>) -> DesiredTheme {
-    let opaque_cover = pages.nav.modals.surfaces.iter().any(|s| {
+    let top_opaque = pages.nav.modals.surfaces.iter().rev().find(|s| {
         !matches!(s.phase, ModalPhase::Hidden | ModalPhase::Closing)
             && matches!(s.style, ModalStyle::Opaque { .. })
     });
-    if opaque_cover {
-        return DesiredTheme::None;
-    }
-    let Some(AppArg::Content(ContentArg::Detail { sid, rk })) = pages.top_arg() else {
+    let (sid, rk) = if let Some(surface) = top_opaque {
+        let AppArg::Content(ContentArg::Detail { sid, rk }) = &surface.entry.arg else {
+            return DesiredTheme::None;
+        };
+        (*sid, rk.as_str())
+    } else if let Some(AppArg::Content(ContentArg::Detail { sid, rk })) = pages.top_arg() {
+        (*sid, rk.as_str())
+    } else {
         return DesiredTheme::None;
     };
-    match meta.detail_slot(*sid, rk) {
+    match meta.detail_slot(sid, rk) {
         DetailSlot::Loaded(d) => {
             if d.theme.is_empty() {
                 DesiredTheme::None
             } else {
-                DesiredTheme::Theme(ThemeKey { sid: *sid, path: d.theme.clone() })
+                DesiredTheme::Theme(ThemeKey { sid, path: d.theme.clone() })
             }
         }
         DetailSlot::Waiting => DesiredTheme::Hold,
@@ -322,6 +331,30 @@ mod tests {
 
         ctl.stop_immediate();
         assert!(!ctl.sink.is_active(), "Play / Play Trailer cuts theme music immediately");
+
+        // Opaque *Also available* Detail modal keeps theme music active for the presented copy.
+        d.nav.next_style = plx_ui::containers::modal::Style::Opaque { snapshot: true };
+        d.request(
+            plx_machine::machine::MachineId::Nav,
+            plx_machine::machine::NavOp::Present(AppArg::Content(ContentArg::Detail { sid, rk: "alt-show".into() })),
+        );
+        tick_frames(&mut d, &mut rig, &mut now, 4);
+        assert_eq!(desired_theme(&d, rig.stores.metadata_view()), DesiredTheme::Hold);
+        metadata::set_current_for_test(
+            rig.stores.metadata.state_mut(),
+            Some(Detail {
+                sid,
+                rk: "alt-show".into(),
+                kind: "show".into(),
+                theme: "/library/metadata/alt-show/theme/1".into(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            desired_theme(&d, rig.stores.metadata_view()),
+            DesiredTheme::Theme(ThemeKey { sid, path: "/library/metadata/alt-show/theme/1".into() })
+        );
+        ctl.shutdown();
 
         // Clean up static test store state.
         metadata::set_current_for_test(rig.stores.metadata.state_mut(), None);
