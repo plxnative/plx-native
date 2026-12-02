@@ -25,8 +25,8 @@
 //! recycled by [`victim`] frees its cache entry on the way out.
 //!
 //! Rust port of the old src/posters.c; rewritten on std::sync (a `Mutex<Store>` + `Condvar` +
-//! two or three `task::spawn` workers, [`workers_for`]). The decoded-pixel pointer is stored as an address (usize) so the
-//! shared `Store` stays `Send`.
+//! two or three `task::spawn` workers, [`workers_for`]). Each slot holds an owned `Option<Decoded>`
+//! (with any derived copy already attached on the worker) so `Store` is `Send` with no raw-pointer cast.
 //!
 //! ## Plex artwork names its server; public immutable content names its verified digest
 //!
@@ -1738,7 +1738,7 @@ fn first_failure(srv: ServerId, cause: ArtFail) -> bool {
 
 /// A fetch that produced no bytes logs ONCE per (cause, server), then goes quiet.
 ///
-/// **Why it is logged at all.** `img::img_decode_rgba` reports a decode that failed (`img:
+/// **Why it is logged at all.** `img::img_decode_owned` reports a decode that failed (`img:
 /// decode-none …`), but that runs only once bytes have ARRIVED; the ways of arriving with NONE are
 /// this module's to speak for. And what it does about them is otherwise invisible: a permanent
 /// answer parks at `P_FAILED`, while a transient one parks at `P_RETRY` until a visible draw's

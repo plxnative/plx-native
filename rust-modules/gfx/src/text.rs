@@ -27,7 +27,9 @@
 //!
 //! Step 4 is what keeps everything downstream unchanged: the 160-slot LRU still keys on
 //! `(string bytes, size, bold)` — run splitting is a pure function of the string, so the key still
-//! determines the texture — and the `ink_t`/`ink_b` cap-band machinery still measures one texture.
+//! determines the texture — and `text_tex_miss` computes `ink_t`/`ink_b` on the single composited
+//! surface before upload, while `text_cap_band` and `text_height` measure `"H"` via `glyph_band` /
+//! `TCACHE_CAP_MEMO` without creating a texture.
 //!
 //! **The chain, in order:** Inter (`appfont.ttf`) → the **bundled** `appfont-cjk.ttf` → the
 //! bundled monochrome emoji face `appfont-emoji.ttf` (see [`run_text`] for how its runs reach a

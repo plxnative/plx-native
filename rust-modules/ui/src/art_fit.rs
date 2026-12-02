@@ -341,7 +341,7 @@ pub fn attach_derived(mut picture: Decoded, derive: Derive) -> Decoded {
 ///
 /// Each output texel is the mean of an even grid of at most [`TAPS_PER_AXIS`]^2 source texels under
 /// it (not `card_art::resample`'s full-area box mean, which would read every texel of a ~375 KB
-/// picture on the main thread, and would need the buffer copied into its `Rgba`), and one 3 x 3 box
+/// picture and would need the buffer copied into its `Rgba`), and one 3 x 3 box
 /// pass (edges clamped) smooths the result. The picture is taken as OPAQUE: alpha is ignored, because
 /// a picture with transparency is never blurred ([`attach_derived`] gives it a flat ground instead).
 /// The copy is dimmed to `dim` percent ([`CopySpec::dim`]: so the tile draws it with no tint), opaque, and

@@ -4891,3 +4891,216 @@ mod prewarm_pass_tests {
         assert_eq!(prewarm_text_target(true, true, false), Some(PrewarmTarget::Pending));
     }
 }
+
+#[cfg(test)]
+mod preserve_drawn_tests {
+    use super::*;
+    use crate::containers::modal::{HostRender, Phase, Style};
+    use crate::containers::transition::{PageDip, PageSnapshot};
+    use crate::fixture::{booted, tick, FixtureArg};
+    use crate::frame::backdrop::Z;
+    use crate::frame::glass::GlassPlan;
+    use crate::frame::Budget;
+    use crate::tex::{self, Decoded, PosterReady, Source, Tex, Uploader, Warm};
+    use plx_machine::machine::{MachineId, NavOp, PosterKey, PresentHandle};
+    use plx_machine::present::Present;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static UNRESIDENT: RefCell<Vec<(PosterKey, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct StubSource;
+    impl Source for StubSource {
+        fn probe(&self, _srv: u16, path: &str, _w: i32, _h: i32, _png: bool, _derive: Option<crate::art_fit::Derive>) -> Option<PosterKey> {
+            (path == "/poster/1").then_some(PosterKey(1))
+        }
+        fn warm(&self, _srv: u16, _path: &str, _w: i32, _h: i32, _png: bool, _derive: Option<crate::art_fit::Derive>) -> Warm {
+            Warm::Known
+        }
+        fn logo(&self, _srv: u16, _logo: &str) -> Option<PosterKey> { None }
+        fn logo_warm(&self, _srv: u16, _logo: &str) -> Warm { Warm::Known }
+        fn unresident(&self, key: PosterKey, refused: bool) {
+            UNRESIDENT.with(|u| u.borrow_mut().push((key, refused)));
+        }
+        fn idle(&self) -> bool { true }
+    }
+
+    struct StubUploader {
+        next: u32,
+        freed: Vec<u32>,
+    }
+    impl Uploader for StubUploader {
+        fn upload(&mut self, d: &Decoded) -> Tex {
+            self.next += 1;
+            Tex { id: self.next, w: d.w, h: d.h }
+        }
+        fn warm(&mut self, _: Tex) {}
+        fn free(&mut self, t: Tex) {
+            self.freed.push(t.id);
+        }
+    }
+
+    struct TexGuard;
+    impl Drop for TexGuard {
+        fn drop(&mut self) {
+            let mut up = StubUploader { next: 0, freed: vec![] };
+            tex::shutdown(&mut up);
+            tex::reset_for_test(tex::TEX_RESIDENT_BYTES_MAX);
+            UNRESIDENT.with(|u| u.borrow_mut().clear());
+        }
+    }
+
+    #[derive(Default)]
+    struct TestSnapshot {
+        valid: bool,
+    }
+    impl PageSnapshot for TestSnapshot {
+        fn available(&self) -> bool { true }
+        fn valid(&self) -> bool { self.valid }
+        fn begin(&mut self) -> bool { self.valid = false; true }
+        fn finish(&mut self) { self.valid = true; }
+        fn draw(&self, _alpha: f32, _clear: bool) {}
+        fn release(&mut self) { self.valid = false; }
+    }
+
+    fn decoded_16b() -> Decoded {
+        Decoded { w: 2, h: 2, rgba: vec![0; 16].into_boxed_slice(), backdrop: None, ink: None }
+    }
+
+    fn take_unresident() -> Vec<(PosterKey, bool)> {
+        UNRESIDENT.with(|u| std::mem::take(&mut *u.borrow_mut()))
+    }
+
+    fn seed_poster_1(up: &mut StubUploader, budget: &mut Budget, present: &mut Present) {
+        static SRC: StubSource = StubSource;
+        tex::install(&SRC);
+        tex::reset_for_test(16);
+        UNRESIDENT.with(|u| u.borrow_mut().clear());
+        tex::accept(PosterReady { key: PosterKey(1), result: Ok(decoded_16b()) });
+        budget.begin_frame(0);
+        let mut ph = PresentHandle::of(present);
+        assert_eq!(tex::prepare(budget, up, &mut ph, || 0), 1);
+        assert_ne!(tex::resolve_on(1, "/poster/1", 2, 2, false), 0);
+        assert!(tex::resident(PosterKey(1)));
+    }
+
+    fn assert_arrival_refused(
+        up: &mut StubUploader,
+        budget: &mut Budget,
+        present: &mut Present,
+        now_us: u64,
+        label: &str,
+    ) {
+        let _ = take_unresident();
+        tex::accept(PosterReady { key: PosterKey(2), result: Ok(decoded_16b()) });
+        budget.begin_frame(now_us);
+        let mut ph = PresentHandle::of(present);
+        assert_eq!(tex::prepare(budget, up, &mut ph, || now_us), 0, "{label}: arrival must be refused");
+        assert_eq!(take_unresident(), vec![(PosterKey(2), true)], "{label}: arrival must report refused");
+        assert!(tex::resident(PosterKey(1)), "{label}: PosterKey(1) must stay resident");
+    }
+
+    fn assert_evicted_on_next_prepare(
+        up: &mut StubUploader,
+        budget: &mut Budget,
+        present: &mut Present,
+        now_us: u64,
+    ) {
+        let _ = take_unresident();
+        tex::accept(PosterReady { key: PosterKey(2), result: Ok(decoded_16b()) });
+        budget.begin_frame(now_us);
+        let mut ph = PresentHandle::of(present);
+        assert_eq!(tex::prepare(budget, up, &mut ph, || now_us), 1);
+        assert_eq!(up.freed, vec![1]);
+        assert_eq!(take_unresident(), vec![(PosterKey(1), false)]);
+        assert!(!tex::resident(PosterKey(1)));
+        assert!(tex::resident(PosterKey(2)));
+    }
+
+    #[test]
+    fn cached_host_surface_preserves_drawn_posters_until_replaced() {
+        let _serial = plx_base::testlock::serial();
+        let _tex_guard = TexGuard;
+        let mut up = StubUploader { next: 0, freed: vec![] };
+        let mut present = Present::new();
+        let mut budget = Budget::new();
+        seed_poster_1(&mut up, &mut budget, &mut present);
+
+        let (mut d, mut rig, _) = booted();
+        let mut glass = GlassPlan::new();
+        d.nav.next_style = Style::Compact;
+        d.request(MachineId::Nav, NavOp::Present(FixtureArg::Modal));
+        d.frame_with(&mut rig, tick(16), vec![], vec![], &mut NoTap, false);
+        assert_eq!(d.host_policy().1, HostRender::Cached);
+
+        for f in 1..=5u32 {
+            let now_us = (f as u64 + 1) * 16_667;
+            assert_arrival_refused(&mut up, &mut budget, &mut present, now_us, &format!("cached frame {f}"));
+            d.frame_with(&mut rig, tick(16 * (f + 1)), vec![], vec![], &mut NoTap, false);
+            d.draw_with_glass_below(&mut rig, &mut glass, true, Z::ALL);
+        }
+
+        // Replace the host with an opaque surface (HostRender::Replaced).
+        d.nav.next_style = Style::Opaque { snapshot: false };
+        d.request(MachineId::Nav, NavOp::Present(FixtureArg::Modal));
+        d.frame_with(&mut rig, tick(128), vec![], vec![], &mut NoTap, false);
+        let top = d.nav.modals.top().unwrap().entry.id;
+        let surface = d.nav.modals.surface_mut(top).unwrap();
+        surface.phase = Phase::Open;
+        surface.ground_ready = true;
+        assert_eq!(d.host_policy().1, HostRender::Replaced);
+
+        // One frame under Replaced draws without preserve_drawn (and without re-resolving PosterKey(1)).
+        let _ = take_unresident();
+        budget.begin_frame(128_000);
+        let mut ph = PresentHandle::of(&mut present);
+        assert_eq!(tex::prepare(&mut budget, &mut up, &mut ph, || 128_000), 0);
+        d.draw_with_glass_below(&mut rig, &mut glass, true, Z::ALL);
+        assert!(tex::resident(PosterKey(1)));
+
+        // Next frame: protection has lapsed, so PosterKey(2) evicts PosterKey(1).
+        assert_evicted_on_next_prepare(&mut up, &mut budget, &mut present, 145_000);
+    }
+
+    #[test]
+    fn held_page_paint_preserves_drawn_posters_until_live() {
+        let _serial = plx_base::testlock::serial();
+        let _tex_guard = TexGuard;
+        let mut up = StubUploader { next: 0, freed: vec![] };
+        let mut present = Present::new();
+        let mut budget = Budget::new();
+        seed_poster_1(&mut up, &mut budget, &mut present);
+
+        plx_machine::motion::report::frame_begin(1.0 / 60.0);
+        let (mut d, mut rig, _) = booted();
+        d.page_snapshot = Box::<TestSnapshot>::default();
+        d.nav.tabs.stack.transition = Box::new(PageDip::new());
+        d.page_quiescent = false;
+        d.nav.tabs.stack.transition.request(true);
+        d.draw(&mut rig, true);
+        assert!(d.page_image_read().is_held(), "capture must hold the page image");
+        // Clear the dip flag so subsequent frames exercise PagePaint::Held(_) via !page_quiescent.
+        d.nav.tabs.stack.transition = Box::new(PageDip::new());
+
+        for f in 1..=5u32 {
+            let now_us = (f as u64 + 1) * 16_667;
+            assert_arrival_refused(&mut up, &mut budget, &mut present, now_us, &format!("held frame {f}"));
+            d.frame_with(&mut rig, tick(16 * f), vec![], vec![], &mut NoTap, false);
+            d.page_quiescent = false;
+            d.draw(&mut rig, true);
+        }
+
+        // Release the held snapshot so the page draws as PagePaint::Live without preserve_drawn.
+        d.page_snapshot.release();
+        let _ = take_unresident();
+        budget.begin_frame(160_000);
+        let mut ph = PresentHandle::of(&mut present);
+        assert_eq!(tex::prepare(&mut budget, &mut up, &mut ph, || 160_000), 0);
+        d.draw(&mut rig, true);
+        assert!(tex::resident(PosterKey(1)));
+
+        // Next frame: protection has lapsed, so PosterKey(2) evicts PosterKey(1).
+        assert_evicted_on_next_prepare(&mut up, &mut budget, &mut present, 180_000);
+    }
+}

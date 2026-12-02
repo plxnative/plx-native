@@ -729,8 +729,9 @@ struct Entry {
     /// so the accumulator is conserved by construction: what a release subtracts is exactly what the
     /// upload added.
     bytes: usize,
-    /// The [`TexCache::frame`] serial as of this entry's most recent [`TexCache::resolve`], or
-    /// `0` (the sentinel) if it has never been drawn since it was uploaded. DISTINCT from
+    /// The [`TexCache::frame`] serial as of this entry's most recent [`TexCache::resolve`] — or
+    /// [`TexCache::preserve_drawn`] across a cached/held page frame — or `0` (the sentinel) if
+    /// it has never been drawn since it was uploaded. DISTINCT from
     /// `last_used`, which is a per-call LRU tick bumped on every resolve regardless of which
     /// frame it lands in: `evict_for` needs to know whether an entry was on screen a moment ago,
     /// not merely which of several same-frame resolves happened first. `0` is a safe "never
