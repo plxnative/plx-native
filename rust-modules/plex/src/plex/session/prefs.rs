@@ -56,7 +56,7 @@ mod track_memory_document_tests;
 #[cfg(test)]
 mod track_memory_tests;
 pub use profile_prefs::{
-    effective, effective_hud, own_prefs, persist_profile_hud, persist_profile_pref, put_own_hud, stored_effective_hud, put_own, stored_effective, ProfilePrefs, ProfilePrefsPref,
+    effective, effective_hud, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, put_own_grants, put_own_hud, stored_effective_hud, stored_marker_grants, put_own, stored_effective, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite,
 };
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};

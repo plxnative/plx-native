@@ -99,6 +99,12 @@ pub struct ProfilePrefs {
     /// The chosen player HUD's package id ([`HudSelectionPref`]); `None` reads the legacy install-wide key.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hud_selection: Option<String>,
+    /// **What plex.tv last granted this profile** (intro and credits skip): a CAPABILITY, not a pick, kept so the first
+    /// frame of Settings > Playback already lists the rows the grants allow, where a read made when the page opened
+    /// put them in a second late. It decides only what is shown before the next answer: every seating asks again, and
+    /// only a definitive answer rewrites it ([`put_own_grants`]). `None` is "never answered".
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub marker_grants: Option<crate::plex::account::MarkerAccess>,
 }
 
 impl ProfilePrefs {
@@ -236,6 +242,28 @@ pub fn put_own_hud(records: &mut Vec<ProfilePrefsRecord>, user: &str, stamp: &st
     true
 }
 
+/// [`put_own`] for the marker grants: the same refusals (an empty stamp, an answer the profile already holds) and
+/// the same pruning.
+pub fn put_own_grants(records: &mut Vec<ProfilePrefsRecord>, user: &str, stamp: &str, grants: crate::plex::account::MarkerAccess) -> bool {
+    if stamp.is_empty() || own_prefs(records, user, stamp).and_then(|p| p.marker_grants) == Some(grants) {
+        return false;
+    }
+    records.prune_foreign(stamp);
+    let at = records.position_of(user, stamp).unwrap_or_else(|| {
+        records.push(ProfilePrefsRecord { user: user.to_string(), account: stamp.to_string(), ..Default::default() });
+        records.len() - 1
+    });
+    records[at].prefs.marker_grants = Some(grants);
+    records.prune_empty();
+    true
+}
+
+/// What plex.tv last granted the profile `seat` names, from a stored session: `None` while it never answered, and for
+/// [`Seat::Unseated`].
+pub fn stored_marker_grants(session: &Session, seat: &Seat) -> Option<crate::plex::account::MarkerAccess> {
+    own_for(session, seat).and_then(|p| p.marker_grants)
+}
+
 /// The values `user` picked under the stamp `stamp`, if the stamp is one that can be read at all
 /// (an empty stamp matches nothing) and a record carries it.
 pub fn own_prefs<'a>(records: &'a [ProfilePrefsRecord], user: &str, stamp: &str) -> Option<&'a ProfilePrefs> {
@@ -282,7 +310,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
     } = src;
     macro_rules! keep {
         ($($field:ident),* $(,)?) => {$(
@@ -293,7 +321,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
     );
 }
 
@@ -382,6 +410,13 @@ pub fn persist_profile_hud(w: &ProfileWrite, id: &str) -> bool {
     let user = w.user.clone();
     let id = id.to_string();
     persist_profile_with(w, move |records, stamp| put_own_hud(records, &user, stamp, &id))
+}
+
+/// [`persist_profile_pref`] for the marker grants: the one durable write of a plex.tv answer, under the same guards
+/// (seat, tenure, credentials, an empty stamp).
+pub fn persist_profile_grants(w: &ProfileWrite, grants: crate::plex::account::MarkerAccess) -> bool {
+    let user = w.user.clone();
+    persist_profile_with(w, move |records, stamp| put_own_grants(records, &user, stamp, grants))
 }
 
 /// The read-modify-write both doors share: `put` edits the record list and says whether it changed.

@@ -68,6 +68,8 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         detail_autoplay: Some(DetailAutoplay::ThemeMusic),
         hud_end_time: Some(false),
         hud_selection: Some("com.example.hud".into()),
+        // A capability plex.tv granted, not a setting: it has no row and no legacy fallback, so it stays absent here.
+        marker_grants: None,
     };
     let fields: BTreeSet<String> = serde_json::to_value(&full).unwrap().as_object().unwrap().keys().cloned().collect();
     let rows: BTreeSet<String> = DESCRIPTORS
@@ -661,4 +663,34 @@ fn detail_autoplay_migrates_legacy_trailer_autoplay_per_profile_and_install() {
     assert_eq!(stored_effective::<DetailAutoplayPref>(&mixed, &sibling), DetailAutoplay::Trailers);
     assert!(put_own::<DetailAutoplayPref>(&mut mixed.prefs.profile_prefs, "kid", STAMP, DetailAutoplay::ThemeMusic));
     assert_eq!(own_prefs(&mixed.prefs.profile_prefs, "kid", STAMP).and_then(|p| p.trailer_autoplay), Some(false));
+}
+
+// ---- the plex.tv grants a profile was last given ----------------------------------------------
+
+/// What plex.tv granted is kept per profile under the account stamp, so the first frame of Settings > Playback after a
+/// restart lists the skip rows without waiting for a read.
+#[test]
+fn marker_grants_are_kept_per_profile_and_per_account() {
+    use crate::plex::account::MarkerAccess;
+    let both = MarkerAccess { intro: true, credits: true };
+    let intro = MarkerAccess { intro: true, credits: false };
+    let mut records = Vec::new();
+    assert!(!put_own_grants(&mut records, "kid", "", both), "an empty stamp can be read back by nothing");
+    assert!(put_own_grants(&mut records, "kid", "acct", both));
+    assert!(!put_own_grants(&mut records, "kid", "acct", both), "the same answer is not a change");
+    assert!(put_own_grants(&mut records, "", "acct", intro), "the owner's record is its own");
+    assert_eq!(own_prefs(&records, "kid", "acct").and_then(|p| p.marker_grants), Some(both));
+    assert_eq!(own_prefs(&records, "", "acct").and_then(|p| p.marker_grants), Some(intro));
+    assert_eq!(own_prefs(&records, "kid", "other").and_then(|p| p.marker_grants), None, "another account reads nothing");
+    assert!(put_own_grants(&mut records, "kid", "acct", MarkerAccess::default()), "a definitive 'no' is a value, and replaces a 'yes'");
+    assert_eq!(own_prefs(&records, "kid", "acct").and_then(|p| p.marker_grants), Some(MarkerAccess::default()));
+    assert!(put_own_grants(&mut records, "kid", "next", both));
+    assert!(records.iter().all(|r| r.account == "next"), "a sign-in under another account prunes the previous one's records");
+}
+
+#[test]
+fn a_garbage_marker_grants_value_reads_as_never_answered() {
+    let record: ProfilePrefs = serde_json::from_str(r#"{"marker_grants":"yes","subtitle_size":"large"}"#).unwrap();
+    assert_eq!(record.marker_grants, None);
+    assert_eq!(record.subtitle_size, Some(SubtitleSize::Large));
 }

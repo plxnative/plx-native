@@ -186,6 +186,16 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             app.pages.emit(plx_machine::machine::MachineId::Input,
                 plx_machine::machine::Fx::App(plx_screens::registry::AppFx::Preferences(command)));
         }
+        // **A seated profile's plex.tv grants are asked for when it is seated, not when a page that shows them opens.**
+        // Settings > Playback lists Skip intro / Skip credits from them, and the read used to start only when that page
+        // did: the rows came in a second after the page, under the viewer's hand. The effect is the one the page
+        // pushes (`EnsureMarkerAccess`), so admission, the answer fence and the TTL are the same; it is a no-op while a
+        // read is in flight or fresh, and for a profile with nothing to ask for.
+        if app.runtime.bridge(&mut app.bridge).marker_preferences().needs_refresh {
+            app.pages.emit(plx_machine::machine::MachineId::Input,
+                plx_machine::machine::Fx::App(plx_screens::registry::AppFx::Preferences(
+                    plx_screens::registry::PreferenceCmd::EnsureMarkerAccess)));
+        }
     }
     fn ingest(&mut self) {
         unsafe { ingest(self.app, &mut self.fr); }
