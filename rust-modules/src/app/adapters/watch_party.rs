@@ -63,7 +63,6 @@ impl Live {
         };
         let sender = self.sender.clone();
         let stop = Arc::clone(&cancel);
-        let bundle = net::keypin::roots_bundle();
         let started = plx_base::task::spawn_off_frame("watch-party", move |off| {
             let mut opened = false;
             let mut on = |event: Event| {
@@ -78,6 +77,7 @@ impl Live {
                 let _ = sender.send(Arrival::Net { key, event });
                 plx_machine::present::wake_from_worker();
             };
+            let bundle = net::keypin::roots_bundle();
             let trust = bundle.as_deref().map_or(Tls::Ca, Tls::CaBundle);
             let dial = Dial { url: &url, trust, limit: plx_owp::message::MAX_RELAY_MESSAGE_BYTES, idle: RELAY_SILENCE };
             let end = ws::run(off, dial, &stop, inbox, &mut on);
