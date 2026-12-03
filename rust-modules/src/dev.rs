@@ -514,14 +514,12 @@ pub(crate) fn watch_party_trigger(party: &mut crate::app::watch_party::WatchPart
         }
         WatchPartyStep::Call { name, base, request } => {
             let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
-            if !party.started() {
-                if let Err(error) = party.start(&name, Some(&base)) {
+            match party.from_trigger(now, &name, &base, request) {
+                Ok(Some(call)) => plx_base::eventlog::log(&format!("watchparty: call {call}: {command}")),
+                Ok(None) => plx_base::eventlog::log(&format!("watchparty: {command:?} refused: no room was started")),
+                Err(error) => {
                     plx_base::eventlog::log(&format!("watchparty: cannot start: {} ({})", error.code, error.message));
-                    return;
                 }
-            }
-            if let Some(call) = party.call(now, request) {
-                plx_base::eventlog::log(&format!("watchparty: call {call}: {command}"));
             }
         }
     }

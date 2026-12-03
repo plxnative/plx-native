@@ -104,6 +104,24 @@ fn a_party_is_replaced_only_once_the_last_one_has_closed() {
 }
 
 #[test]
+fn the_trigger_starts_a_party_for_each_create_or_join_and_none_for_leave() {
+    let other = "http://other.test";
+    let mut party = WatchParty::new(WatchPartyAdapter::fixture());
+    assert_eq!(party.from_trigger(1000, "Ann", BASE, Request::Leave), Ok(None));
+    assert!(!party.started(), "leave must not start a party");
+    party.from_trigger(1000, "Ann", BASE, Request::Create).expect("the first create starts a party");
+    let first = fixture(&mut party).opened[0].0;
+    let refused = party.from_trigger(1000, "Ann", other, Request::Create).expect_err("a connection is still open");
+    assert_eq!(refused.code, "already_in_room");
+    close_and_drain(&mut party, first);
+    party.from_trigger(61_000, "Ann", other, Request::Join { code: "K7M-Q2X".to_owned(), create: false })
+        .expect("everything has closed");
+    let (later, url) = fixture(&mut party).opened.last().expect("join opens a connection").clone();
+    assert_ne!(later.0, first.0, "a join after a closed room runs in a new party");
+    assert_eq!(url, "ws://other.test/v1/ws");
+}
+
+#[test]
 fn an_arrival_for_an_earlier_party_never_reaches_the_new_one() {
     let mut party = rig(Some(BASE));
     party.call(1000, Request::Create);

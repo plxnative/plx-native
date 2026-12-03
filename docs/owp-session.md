@@ -149,8 +149,10 @@ thread per connection running `plx_net::ws`, one per list fetch running `plx_net
 Until the interface lands, a developer build reaches it through two triggers. `/tmp/plxnative-owprelay` holds a
 relay base, such as `http://192.168.1.5:8080`, and `/tmp/plxnative-owp` one command: `create`, `join <code>` or
 `leave`. The command runs once a profile is seated, then its file is removed; without `owprelay` it is refused,
-so a developer build never reaches the public relays. The log carries `watchparty:` lines for every outcome,
-event and state. A local relay for a television on the LAN:
+so a developer build never reaches the public relays. `create` and `join` start a new party with the current
+relay base and profile, so they get `already_in_room` until the last room has closed; `leave` goes to the
+current party and starts none. The log carries `watchparty:` lines for every outcome, event and state. A local
+relay for a television on the LAN:
 
 ```sh
 docker run --rm -p 8080:8080 ghcr.io/edde746/owp-relay@sha256:bd6fa02210a04c82ab0cf173958cecb501403d25821ecedad5d33febf321e00b \

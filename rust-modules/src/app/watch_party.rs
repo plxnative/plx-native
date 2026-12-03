@@ -95,6 +95,14 @@ impl WatchParty {
     }
 
     #[cfg(any(test, feature = "devtriggers"))]
+    pub(crate) fn from_trigger(&mut self, tick: u32, name: &str, base: &str, request: Request) -> Result<Option<u64>, PartyError> {
+        if request != Request::Leave {
+            self.start(name, Some(base))?;
+        }
+        Ok(self.call(tick, request))
+    }
+
+    #[cfg(any(test, feature = "devtriggers"))]
     pub(crate) fn state(&self) -> Option<&PartyState> {
         self.party.as_ref().map(Party::state)
     }
