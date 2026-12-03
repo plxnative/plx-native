@@ -21,10 +21,10 @@ pub(crate) enum Arrival {
 pub(crate) fn ending(end: &End, opened: bool) -> Option<NetEvent> {
     match (end, opened) {
         (End::Cancelled, _) => None,
-        (End::Refused(_) | End::NoEntropy, _) | (_, false) => Some(NetEvent::OpenFailed),
+        (End::Refused(_), _) | (_, false) => Some(NetEvent::OpenFailed),
         (End::Closed { code, .. }, true) => Some(NetEvent::Closed(*code)),
         (End::Failed(fault), true) => Some(NetEvent::Closed(fault.close_code())),
-        (End::Lost | End::TimedOut | End::Idle, true) => Some(NetEvent::Closed(None)),
+        (End::NoEntropy | End::Lost | End::TimedOut | End::Idle, true) => Some(NetEvent::Closed(None)),
     }
 }
 
@@ -295,6 +295,7 @@ mod tests {
             (End::Lost, true, Some(NetEvent::Closed(None))),
             (End::TimedOut, true, Some(NetEvent::Closed(None))),
             (End::Idle, true, Some(NetEvent::Closed(None))),
+            (End::NoEntropy, true, Some(NetEvent::Closed(None))),
             (End::Cancelled, true, None),
         ];
         for (end, opened, expected) in table {
