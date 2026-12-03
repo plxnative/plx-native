@@ -8,14 +8,14 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) type ConnKey = (u64, u64);
+pub(crate) type Key = (u64, u64);
 
 pub(crate) const RELAY_SILENCE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Arrival {
-    Net { key: ConnKey, event: NetEvent },
-    Got { get: u64, body: Option<String> },
+    Net { key: Key, event: NetEvent },
+    Got { key: Key, body: Option<String> },
 }
 
 pub(crate) fn ending(end: &End, opened: bool) -> Option<NetEvent> {
@@ -46,7 +46,7 @@ struct Conn {
 struct Live {
     sender: Sender<Arrival>,
     receiver: Receiver<Arrival>,
-    conns: BTreeMap<ConnKey, Conn>,
+    conns: BTreeMap<Key, Conn>,
 }
 
 impl Live {
@@ -55,7 +55,7 @@ impl Live {
         Live { sender, receiver, conns: BTreeMap::new() }
     }
 
-    fn open(&mut self, key: ConnKey, url: String) {
+    fn open(&mut self, key: Key, url: String) {
         let cancel = Arc::new(AtomicBool::new(false));
         let Some((outbox, inbox)) = ws::channel() else {
             let _ = self.sender.send(Arrival::Net { key, event: NetEvent::OpenFailed });
@@ -93,19 +93,19 @@ impl Live {
         }
     }
 
-    fn send(&mut self, key: ConnKey, text: String) {
+    fn send(&mut self, key: Key, text: String) {
         if let Some(outbox) = self.conns.get(&key).and_then(|conn| conn.outbox.as_ref()) {
             let _ = outbox.text(text);
         }
     }
 
-    fn close(&mut self, key: ConnKey, code: u16) {
+    fn close(&mut self, key: Key, code: u16) {
         if let Some(outbox) = self.conns.get_mut(&key).and_then(|conn| conn.outbox.take()) {
             let _ = outbox.close(code, String::new());
         }
     }
 
-    fn get(&mut self, get: u64, url: String) {
+    fn get(&mut self, key: Key, url: String) {
         let sender = self.sender.clone();
         let started = plx_base::task::spawn_off_frame("watch-party-list", move |_off| {
             let body = match net::strict_get(&url) {
@@ -115,11 +115,11 @@ impl Live {
                     None
                 }
             };
-            let _ = sender.send(Arrival::Got { get, body });
+            let _ = sender.send(Arrival::Got { key, body });
             plx_machine::present::wake_from_worker();
         });
         if !started {
-            let _ = self.sender.send(Arrival::Got { get, body: None });
+            let _ = self.sender.send(Arrival::Got { key, body: None });
         }
     }
 
@@ -144,15 +144,15 @@ impl Live {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Fixture {
-    pub opened: Vec<(ConnKey, String)>,
-    pub sent: Vec<(ConnKey, String)>,
-    pub closed: Vec<(ConnKey, u16)>,
-    pub fetched: Vec<(u64, String)>,
+    pub opened: Vec<(Key, String)>,
+    pub sent: Vec<(Key, String)>,
+    pub closed: Vec<(Key, u16)>,
+    pub fetched: Vec<(Key, String)>,
     pub draws: std::collections::VecDeque<f64>,
     pub drawn: usize,
     pub arrivals: std::collections::VecDeque<Arrival>,
     pub abandoned: bool,
-    live: std::collections::BTreeSet<ConnKey>,
+    live: std::collections::BTreeSet<Key>,
 }
 
 #[cfg(test)]
@@ -190,7 +190,7 @@ impl WatchPartyAdapter {
         }
     }
 
-    pub(crate) fn open(&mut self, key: ConnKey, url: String) {
+    pub(crate) fn open(&mut self, key: Key, url: String) {
         match &mut self.resources {
             Resources::Live(live) => live.open(key, url),
             #[cfg(test)]
@@ -201,7 +201,7 @@ impl WatchPartyAdapter {
         }
     }
 
-    pub(crate) fn send(&mut self, key: ConnKey, text: String) {
+    pub(crate) fn send(&mut self, key: Key, text: String) {
         match &mut self.resources {
             Resources::Live(live) => live.send(key, text),
             #[cfg(test)]
@@ -209,7 +209,7 @@ impl WatchPartyAdapter {
         }
     }
 
-    pub(crate) fn close(&mut self, key: ConnKey, code: u16) {
+    pub(crate) fn close(&mut self, key: Key, code: u16) {
         match &mut self.resources {
             Resources::Live(live) => live.close(key, code),
             #[cfg(test)]
@@ -217,11 +217,11 @@ impl WatchPartyAdapter {
         }
     }
 
-    pub(crate) fn get(&mut self, get: u64, url: String) {
+    pub(crate) fn get(&mut self, key: Key, url: String) {
         match &mut self.resources {
-            Resources::Live(live) => live.get(get, url),
+            Resources::Live(live) => live.get(key, url),
             #[cfg(test)]
-            Resources::Fixture(fixture) => fixture.fetched.push((get, url)),
+            Resources::Fixture(fixture) => fixture.fetched.push((key, url)),
         }
     }
 

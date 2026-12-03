@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::adapters::watch_party::{Arrival, ConnKey, Fixture, WatchPartyAdapter};
+use crate::app::adapters::watch_party::{Arrival, Key, Fixture, WatchPartyAdapter};
 use plx_owp::party::{Connection, NetEvent, Outcome, Request};
 
 const BASE: &str = "http://relay.test";
@@ -30,7 +30,7 @@ fn code_on(url: &str) -> String {
     format!("{first}7MQ2X")
 }
 
-fn create_and_join(party: &mut WatchParty, tick: u32) -> (u64, ConnKey) {
+fn create_and_join(party: &mut WatchParty, tick: u32) -> (u64, Key) {
     let call = party.call(tick, Request::Create).expect("a started party takes calls");
     let (key, url) = fixture(party).opened.last().expect("create opens a connection").clone();
     fixture(party).arrive(Arrival::Net { key, event: NetEvent::Opened });
@@ -85,21 +85,41 @@ fn a_dropped_connection_draws_the_backoff_in_the_same_pump() {
     assert_eq!(fixture(&mut party).opened.len(), 2, "the drawn backoff schedules the next attempt");
 }
 
+fn close_and_drain(party: &mut WatchParty, key: Key) {
+    party.call(1000, Request::Close);
+    fixture(party).arrive(Arrival::Net { key, event: NetEvent::Closed(Some(1000)) });
+    party.pump(1000);
+    party.pump(60_000);
+}
+
+#[test]
+fn a_party_is_replaced_only_once_the_last_one_has_closed() {
+    let mut party = rig(Some(BASE));
+    party.call(1000, Request::Create);
+    let key = fixture(&mut party).opened[0].0;
+    let refused = party.start("Ann", Some(BASE)).expect_err("a connection is still open");
+    assert_eq!(refused.code, "already_in_room");
+    close_and_drain(&mut party, key);
+    party.start("Ann", Some(BASE)).expect("everything has closed");
+}
+
 #[test]
 fn an_arrival_for_an_earlier_party_never_reaches_the_new_one() {
     let mut party = rig(Some(BASE));
     party.call(1000, Request::Create);
     let earlier = fixture(&mut party).opened[0].0;
+    close_and_drain(&mut party, earlier);
     party.start("Ann", Some(BASE)).expect("a second start");
-    party.call(1000, Request::Create);
+    party.call(61_000, Request::Create);
     let later = fixture(&mut party).opened[1].0;
     assert_eq!(earlier.1, later.1, "the two parties name their first connection alike");
     assert_ne!(earlier.0, later.0);
     fixture(&mut party).arrive(Arrival::Net { key: earlier, event: NetEvent::Opened });
-    party.pump(1000);
+    fixture(&mut party).arrive(Arrival::Got { key: (earlier.0, 1), body: None });
+    party.pump(61_000);
     assert!(fixture(&mut party).sent.is_empty(), "the earlier socket opening must not send the later create");
     fixture(&mut party).arrive(Arrival::Net { key: later, event: NetEvent::Opened });
-    party.pump(1000);
+    party.pump(61_000);
     let sent = fixture(&mut party).sent.clone();
     assert!(!sent.is_empty() && sent.iter().all(|(key, _)| *key == later), "{sent:?}");
 }
@@ -112,7 +132,7 @@ fn late_answers_change_nothing() {
     party.pump(1000);
     let sent = fixture(&mut party).sent.len();
     fixture(&mut party).arrive(Arrival::Net { key, event: NetEvent::Text(joined_text("K7MQ2X", 1_000_000)) });
-    fixture(&mut party).arrive(Arrival::Got { get: 99, body: Some("{}".to_owned()) });
+    fixture(&mut party).arrive(Arrival::Got { key: (1, 99), body: Some("{}".to_owned()) });
     party.pump(1000);
     assert_eq!(fixture(&mut party).sent.len(), sent);
 }
@@ -143,7 +163,7 @@ fn the_public_list_is_fetched_in_the_background_once_joined() {
     let fetched = fixture(&mut party).fetched.clone();
     assert_eq!(fetched.iter().map(|(_, url)| url.as_str()).collect::<Vec<_>>(), vec![LIST_URL]);
     let list = r#"{"relays":[{"id":"eu","name":"Europe","url":"wss://eu.relay.example/v1/ws","prefixes":"23456789ABCDEFGHJKMNPQRSTUVWXYZ"}]}"#;
-    fixture(&mut party).arrive(Arrival::Got { get: fetched[0].0, body: Some(list.to_owned()) });
+    fixture(&mut party).arrive(Arrival::Got { key: fetched[0].0, body: Some(list.to_owned()) });
     party.pump(1000);
     assert_eq!(fixture(&mut party).fetched.len(), 1);
 }

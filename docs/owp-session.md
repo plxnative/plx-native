@@ -133,8 +133,9 @@ thread per connection running `plx_net::ws`, one per list fetch running `plx_net
   arrivals become `Net` and `Got` inputs, then `Wake` goes to the party and to `Relays` until neither has a
   deadline due. A thread that posts wakes the loop (`present::wake_from_worker`).
 - `now_ms` is the loop's frame tick, carried past the u32 wrap; a tick that goes back counts as no time.
-- A connection is keyed by the party's generation and its ID, so a socket a replaced party left behind cannot
-  answer for the new one's connection of the same ID.
+- A party is replaced only once it has closed every connection and has no deadline left; `start` refuses with
+  `already_in_room` before that. Connections and list fetches are keyed by the party's generation as well as
+  their ID, so a late answer from a replaced party's thread cannot answer for the new party's of the same ID.
 - `Close` only queues the close frame with the party's code; the thread's cancel flag is never raised for it,
   since a raised flag sends 1001 instead. The flag is raised only when the app exits with a connection still
   open after `EXIT_WAIT_MS` (1 s), once the exit's `Close` has run.

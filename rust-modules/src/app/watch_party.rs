@@ -79,6 +79,9 @@ impl WatchParty {
 
     #[cfg(any(test, feature = "devtriggers"))]
     pub(crate) fn start(&mut self, name: &str, base: Option<&str>) -> Result<(), PartyError> {
+        if !self.settled() {
+            return Err(PartyError::new("already_in_room", "the current party has not closed every connection and deadline"));
+        }
         let relays = match base {
             Some(base) => Relays::at(base)?,
             None => Relays::public(),
@@ -127,6 +130,11 @@ impl WatchParty {
         self.adapter.idle()
     }
 
+    #[cfg(any(test, feature = "devtriggers"))]
+    fn settled(&self) -> bool {
+        self.adapter.idle() && self.party.as_ref().is_none_or(|party| party.next_wake_ms().is_none())
+    }
+
     pub(crate) fn call(&mut self, tick: u32, request: Request) -> Option<u64> {
         self.party.as_ref()?;
         self.now_ms = self.clock.at(tick);
@@ -169,10 +177,12 @@ impl WatchParty {
                         self.run(PartyInput::Net { at: self.moment(), conn, event });
                     }
                 }
-                Arrival::Got { get, body } => {
-                    let mut inputs = VecDeque::new();
-                    self.relays_step(RelaysInput::Got { now_ms: self.now_ms, get, body }, &mut inputs);
-                    self.run_all(inputs);
+                Arrival::Got { key: (generation, get), body } => {
+                    if generation == self.generation {
+                        let mut inputs = VecDeque::new();
+                        self.relays_step(RelaysInput::Got { now_ms: self.now_ms, get, body }, &mut inputs);
+                        self.run_all(inputs);
+                    }
                 }
             }
         }
@@ -249,7 +259,7 @@ impl WatchParty {
         relays.step(input, &mut effects);
         for effect in effects {
             match effect {
-                RelaysEffect::Get { get, url } => self.adapter.get(get, url),
+                RelaysEffect::Get { get, url } => self.adapter.get((self.generation, get), url),
                 RelaysEffect::AbortGet { .. } => {}
                 RelaysEffect::Done { call, .. } => {
                     if let Some(refresh) = self.refreshes.remove(&call) {
