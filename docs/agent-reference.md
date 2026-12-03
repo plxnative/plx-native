@@ -2667,6 +2667,12 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   and green on the simulator with a stored session; pair a `/tmp/plxnative-servers` entry's
   `"scheme":"https"` with its new `"pin":"<address>"` field to put a pinned TLS origin through the
   registry headlessly),
+  `/tmp/plxnative-owprelay=<http://host:port>` (an Open Watch Party relay base, normally a local
+  `owp-relay` in plain `ws://`; `DIAG`) with `/tmp/plxnative-owp=<create|join CODE|leave>` (one call to
+  the Watch Party runtime once a profile is seated, then the file is removed; not `DIAG`; refused
+  without `owprelay`, so a developer build never reaches the public relays before the privacy text
+  ships; the outcomes, events and state are logged as `watchparty:` lines, and
+  [owp-session.md](owp-session.md) has the recipe),
   `/tmp/plxnative-failtest[=verdict|audio|novideo|stream|connection|tv|jail|policy|disabled|no_backend|none]` (force one
   variant of the full-screen **failure read-out** — the one screen that cannot be reached on
   purpose, since it needs a server that refuses, and the one most meant to be LOOKED at: it is

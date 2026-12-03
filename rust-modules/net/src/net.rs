@@ -3293,7 +3293,7 @@ pub mod keypin {
     /// handing libcurl a `CURLOPT_CAINFO` it cannot load (rc 77 on every `*.plex.direct` request
     /// that lacked an issuer). Fail-closed either way; said once per process, since it does not
     /// change between requests.
-    fn roots_bundle() -> Option<String> {
+    pub fn roots_bundle() -> Option<String> {
         #[cfg(any(test, feature = "test-support"))]
         let path = test_roots::get().map_or_else(|| plx_base::paths::in_app_dir(ROOTS_FILE), std::path::PathBuf::from);
         #[cfg(not(any(test, feature = "test-support")))]
