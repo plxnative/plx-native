@@ -1323,8 +1323,9 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     if !hls_candidate_snapshot_stable(candidate_generation, candidate_generation) {
         return;
     }
+    let audio_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
     let accepted_vbuf = eng.max_fed_video_pts - eng.seek_base_pts;
-    let accepted_abuf = eng.max_fed_audio_pts - eng.seek_base_pts;
+    let accepted_abuf = (eng.max_fed_audio_pts - audio_base).max(0);
     let observed_runway_ns = shared
         .hls_prime_runway_ms
         .load(Ordering::Relaxed)
@@ -1360,7 +1361,7 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         eng.max_fed_audio_pts
     };
     let playable_vbuf = playable_video_high - eng.seek_base_pts;
-    let playable_abuf = playable_audio_high - eng.seek_base_pts;
+    let playable_abuf = (playable_audio_high - audio_base).max(0);
     // An A/V stream requires both lanes even while audio is temporarily empty. Only a segment the
     // demuxer proved audioless may use the video-only escape; `abuf <= 0` alone is starvation, not
     // evidence that no audio exists.
@@ -1901,6 +1902,16 @@ pub fn audio_lead_in(fp: i64, opens: bool, start: Option<i64>) -> bool {
     opens || start.is_some_and(|s| fp >= s && fp - s < AUDIO_LEAD_IN_NS)
 }
 
+/// Content-time base from which real audio depth is measured during a prime hold.
+///
+/// When a fresh stream starts with leading video cuts before its first audio packet arrives
+/// (`audio_start_fp` > `seek_base_pts`), measuring `max_fed_audio_pts - seek_base_pts` counts
+/// silent video gap time as audio buffer. Anchoring on `start.max(seek_base_pts)` once audio
+/// opens requires `PRIME_AUDIO_NS` of actual audio frames before starting the clock.
+pub fn audio_prime_base_pts(audio_start_fp: Option<i64>, seek_base_pts: i64) -> i64 {
+    audio_start_fp.map_or(seek_base_pts, |start| start.max(seek_base_pts))
+}
+
 /// Whether an audio AU at fed pts `fp` is stale audio from before a seek's reopen, to be dropped.
 ///
 /// Stale audio is what the demuxer pushed after the seek flushed the queues and before it took the
@@ -2043,7 +2054,13 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         ) {
             break;
         }
-        let starved = lane_starved(eng.prime_play, eng.max_fed_audio_pts, eng.seek_base_pts, PRIME_AUDIO_NS, pres);
+        let starved = lane_starved(
+            eng.prime_play,
+            eng.max_fed_audio_pts,
+            audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts),
+            PRIME_AUDIO_NS,
+            pres,
+        );
         if slice.spent(fed, starved, hooks.feed_clock_us) {
             break;
         }
@@ -2488,6 +2505,13 @@ mod audio_stale_ahead_tests {
         assert!(!audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS, false, false, false, pres, fed_video, seek_base));
         assert!(audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS + 1, false, false, false, pres, fed_video, seek_base));
         assert!(!audio_feed_throttled(pres + 50_000_000_000, false, false, false, PRES_NONE, fed_video, seek_base));
+    }
+
+    #[test]
+    fn audio_prime_base_anchors_on_late_audio_start_or_seek_base() {
+        assert_eq!(audio_prime_base_pts(None, 0), 0);
+        assert_eq!(audio_prime_base_pts(Some(4_928_000_000), 0), 4_928_000_000);
+        assert_eq!(audio_prime_base_pts(Some(0), 6_600_000_000), 6_600_000_000);
     }
 }
 

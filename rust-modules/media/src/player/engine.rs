@@ -5258,6 +5258,63 @@ mod late_audio_start_tests {
         assert_eq!(eng.audio_start_fp, None);
         assert!(eng.audio_stale_dropped > 0, "the drops are counted, for the log line that reports them");
     }
+
+    #[test]
+    fn late_audio_hls_start_primes_real_audio_and_keeps_feeding_after_play() {
+        let _serial = plx_base::testlock::serial();
+        let _restore = arm();
+        const FIRST_AUDIO_NS: i64 = 4_928_000_000;
+        const CH2000_A_STEP_NS: i64 = 21_000_000;
+
+        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        eng.seek_base_pts = 0;
+        eng.max_fed_video_pts = 5_132_000_000;
+        eng.prime_play = true;
+        FEED_SHARED.first_audio_pts.store(FIRST_AUDIO_NS, Ordering::Relaxed);
+
+        let qa = &mut **eng.aq_audio.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
+        let au = [0u8; 64];
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+
+        // First two late audio AUs (42 ms of audio) must NOT satisfy PRIME_AUDIO_NS (300 ms).
+        for i in 0..2 {
+            let pts = FIRST_AUDIO_NS + i * CH2000_A_STEP_NS;
+            assert_eq!(plx_play_feed::aq::aq_push(qa, au.as_ptr(), au.len() as c_int, pts, 1, 2), 0);
+        }
+        feed_both_lanes(&mt, &mut eng);
+        assert!(
+            eng.prime_play,
+            "Play must NOT fire after only 2 late audio AUs (42 ms); max_fed_audio_pts={}ns",
+            eng.max_fed_audio_pts
+        );
+
+        // Once >= PRIME_AUDIO_NS of real audio arrives past first_audio_pts, Play fires.
+        for i in 2..100 {
+            let pts = FIRST_AUDIO_NS + i * CH2000_A_STEP_NS;
+            assert_eq!(plx_play_feed::aq::aq_push(qa, au.as_ptr(), au.len() as c_int, pts, 1, 2), 0);
+        }
+        feed_both_lanes(&mt, &mut eng);
+        assert!(
+            !eng.prime_play,
+            "Play must fire once >= PRIME_AUDIO_NS of real audio past audio_start_fp is accepted"
+        );
+        assert!(
+            eng.max_fed_audio_pts >= FIRST_AUDIO_NS + PRIME_AUDIO_NS,
+            "at least PRIME_AUDIO_NS past audio_start_fp accepted at Play, got {}ns",
+            eng.max_fed_audio_pts
+        );
+
+        // With pres_fed = 0 while Starfish awaits audio lead-in, post-Play ticks must still feed
+        // the AUDIO_LEAD_IN_NS lead-in rather than stalling at 4.949 s.
+        for _ in 0..4 {
+            feed_both_lanes(&mt, &mut eng);
+        }
+        assert!(
+            eng.max_fed_audio_pts >= FIRST_AUDIO_NS + 1_500_000_000,
+            "lead-in must keep feeding after Play with pres_fed=0, got {}ns",
+            eng.max_fed_audio_pts
+        );
+    }
 }
 
 /// **Audio that the demuxer interleaved AHEAD of a backpressured video sink is fed, not dropped.**

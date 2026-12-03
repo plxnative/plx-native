@@ -4354,13 +4354,13 @@ fn resolve_audio_stamps(stamps: &mut [AudioStamp], start_ns: i64) -> Result<usiz
         }
     }
     if stamps.iter().any(|stamp| stamp.raw_ns.is_none()) {
-        return Err("AAC timestamp hole has no duration anchor");
+        return Err(HLS_AAC_NO_ANCHOR);
     }
     if stamps
         .windows(2)
         .any(|pair| pair[1].raw_ns.expect("resolved") < pair[0].raw_ns.expect("resolved"))
     {
-        return Err("AAC timestamps move backwards");
+        return Err(HLS_AAC_BACKWARDS);
     }
     Ok(missing)
 }
@@ -4594,7 +4594,7 @@ pub unsafe fn hls_demux_segment(
         )
     });
     if vi < 0 {
-        return Err(HlsExit::Failed("HLS segment has no video stream"));
+        return Err(HlsExit::Failed(HLS_MISSING_VIDEO_STREAM));
     }
     let vst = *streams.add(vi as usize);
     let vcp = stream_codecpar(vst);
@@ -4636,6 +4636,7 @@ pub unsafe fn hls_demux_segment(
     }
     let mut aubuf = Vec::with_capacity(4 * 1024 * 1024);
     let mut video_packets = 0usize;
+    let mut video_pts_dropped = 0usize;
     let mut audio_packets = 0usize;
     let mut audio_stamps = Vec::new();
     let mut first_au_at = None;
@@ -4664,7 +4665,11 @@ pub unsafe fn hls_demux_segment(
         if si == vi {
             let Some(raw_pts) = pts_ns_opt(input.pkt, vst) else {
                 av_packet_unref(input.pkt);
-                return Err(HlsExit::Failed("HLS video packet has no timestamp"));
+                if live {
+                    video_pts_dropped += 1;
+                    continue;
+                }
+                return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
             };
             let is_key = ts_h264_access_unit(
                 std::slice::from_raw_parts((*input.pkt).data, (*input.pkt).size.max(0) as usize),
@@ -4772,13 +4777,17 @@ pub unsafe fn hls_demux_segment(
         return Err(HlsExit::Failed("segment body ended before Content-Length"));
     }
 
+    if video_pts_dropped > 0 {
+        plx_base::eventlog::log(&format!(
+            "hls: segment={} dropped {} video packet(s) without timestamp",
+            segment.sequence, video_pts_dropped,
+        ));
+    }
     if video_packets == 0 {
         if live_cut_start.as_ref().is_some_and(|start| !start.primed()) {
             return Err(HlsExit::Failed(HLS_MISSING_IDR));
         }
-        return Err(HlsExit::Failed(
-            "HLS segment produced no video access units",
-        ));
+        return Err(HlsExit::Failed(HLS_NO_VIDEO_AUS));
     }
     let (synthesized_audio, mut audio_tail_ns) = stamp_segment_audio(&mut audio_stamps,
         first_video_raw_ns.filter(|_| live), clock, &mut aus).map_err(HlsExit::Failed)?;
@@ -4847,6 +4856,7 @@ fn hls_feed_segment(
     aq: *mut AuQueue,
     aqa: *mut AuQueue,
     session: &mut dyn DemuxSession,
+    first_audio_published: &mut bool,
 ) -> Result<bool, HlsExit> {
     session.media().publish(DemuxEffect::AudioExpected(output.transfer.audio_expected));
     // Close the race with the main-thread pump: before the first AU can satisfy the decoder prime,
@@ -4869,6 +4879,10 @@ fn hls_feed_segment(
         let queue = if au.es == 1 { aq } else { aqa };
         if crate::aq::aq_would_park(queue) {
             parked = true;
+        }
+        if au.es == 2 && !*first_audio_published {
+            session.media().publish(DemuxEffect::FirstAudioPts(au.pts_ns));
+            *first_audio_published = true;
         }
         if crate::aq::aq_push(
             queue,
@@ -4934,6 +4948,9 @@ pub struct HlsCursor {
     pub live: bool,
     /// Fresh opens may pass undecodable mid-GOP cuts within this bounded budget before failing closed.
     pub live_start_skips: LiveStartSkipBudget,
+    /// Continuing live streams may skip isolated bad commercial/splice cuts within this bounded budget
+    /// (reset on every decoded segment).
+    pub live_splice_skips: LiveStartSkipBudget,
     /// Up to half of [`LIVE_START_SKIP_DURATION`] / [`LIVE_START_SKIP_MAX_SEGMENTS`] of segments
     /// immediately preceding `start_index` on an already-populated live playlist, sorted ascending so
     /// `.pop()` walks backward to recover the enclosing IDR with zero live wait.
@@ -4968,6 +4985,11 @@ const H264_IDR_WITHOUT_SPS: &str = "IDR has no in-band or cached SPS";
 const H264_IDR_WITHOUT_PPS: &str = "IDR has no in-band or cached PPS";
 const HLS_MISSING_RASTER: &str = "HLS segment has invalid video dimensions";
 const HLS_MISSING_IDR: &str = "HLS segment does not begin with an IDR";
+const HLS_MISSING_VIDEO_STREAM: &str = "HLS segment has no video stream";
+const HLS_VIDEO_NO_TIMESTAMP: &str = "HLS video packet has no timestamp";
+const HLS_NO_VIDEO_AUS: &str = "HLS segment produced no video access units";
+const HLS_AAC_NO_ANCHOR: &str = "AAC timestamp hole has no duration anchor";
+const HLS_AAC_BACKWARDS: &str = "AAC timestamps move backwards";
 /// Broadcast and IPTV H.264 live feeds commonly use 4–10 s GOPs. Bounding the live-start skip by
 /// skipped media duration (10 s) with a segment-count backstop (12, for sub-second cuts) lets
 /// long-GOP H.264/AAC channels direct-play instead of failing over to PMS transcoding after 3 cuts,
@@ -5007,6 +5029,12 @@ impl LiveStartSkipBudget {
 
     pub fn exhaust(&mut self) {
         self.active = false;
+    }
+
+    /// Zero counts after a healthy segment while preserving whether live skipping is active.
+    pub fn reset(&mut self) {
+        self.skipped_segments = 0;
+        self.skipped_duration = std::time::Duration::ZERO;
     }
 }
 /// The maintainer's webOS 4.5 run (PR #993): a Threadfin channel's playlist stopped growing at 4:19,
@@ -5167,11 +5195,9 @@ impl HlsCursor {
         self.arrival_drawdown.peak_with_poll_margin_us(poll_us)
     }
 
-    fn skip_live_start(&mut self, segment: &crate::hls::Segment, net: &HlsNet, error: HlsExit) -> bool {
-        let continuing = net.carry.as_ref().is_some_and(|carry|
-            carry.scope == carry_scope(segment) && carry.raster.0 > 0 && carry.raster.1 > 0);
-        if !self.live || continuing
-            || !matches!(error, HlsExit::Failed(HLS_MISSING_RASTER | HLS_MISSING_IDR
+    fn skip_live_start(&mut self, segment: &crate::hls::Segment, net: &HlsNet, error: &HlsExit) -> bool {
+        if !self.live || is_continuing_carry(net, segment)
+            || !matches!(*error, HlsExit::Failed(HLS_MISSING_RASTER | HLS_MISSING_IDR
                 | H264_IDR_WITHOUT_SPS | H264_IDR_WITHOUT_PPS)) {
             return false;
         }
@@ -5183,6 +5209,39 @@ impl HlsCursor {
         }
         true
     }
+
+    fn skip_live_splice(&mut self, segment: &crate::hls::Segment, net: &HlsNet, error: &HlsExit) -> bool {
+        if !self.live || !is_continuing_carry(net, segment) {
+            return false;
+        }
+        let HlsExit::Failed(reason) = *error else {
+            return false;
+        };
+        if !matches!(
+            reason,
+            HLS_NO_VIDEO_AUS
+                | HLS_MISSING_VIDEO_STREAM
+                | HLS_VIDEO_NO_TIMESTAMP
+                | HLS_AAC_BACKWARDS
+                | HLS_AAC_NO_ANCHOR
+        ) {
+            return false;
+        }
+        if self.live_splice_skips.try_skip(segment.duration).is_none() {
+            return false;
+        }
+        plx_base::eventlog::log(&format!(
+            "hls: live splice skipped bad cut seg={} ({reason})",
+            segment.sequence
+        ));
+        true
+    }
+}
+
+fn is_continuing_carry(net: &HlsNet, segment: &crate::hls::Segment) -> bool {
+    net.carry.as_ref().is_some_and(|carry| {
+        carry.scope == carry_scope(segment) && carry.raster.0 > 0 && carry.raster.1 > 0
+    })
 }
 
 /// How far behind a live recording's edge playback starts. Measured on the TV 2026-10-21: started
@@ -5249,6 +5308,7 @@ struct HlsRoundPort<'a> {
     timeline: &'a mut crate::hls::SegmentTimeline,
     prefetched: &'a mut Option<ActiveMedia>,
     session: &'a mut dyn DemuxSession,
+    first_audio_published: &'a mut bool,
     aq: *mut AuQueue,
     aqa: *mut AuQueue,
     publication_gate: AqPublicationPort,
@@ -5453,7 +5513,7 @@ impl HlsRoundPort<'_> {
             return FeedObservation::Failed { trial, failure: FeedFailure::Protocol };
         }
         for (output, _, _) in &self.staged {
-            if let Err(error) = hls_feed_segment(output, self.aq, self.aqa, self.session) {
+            if let Err(error) = hls_feed_segment(output, self.aq, self.aqa, self.session, self.first_audio_published) {
                 return FeedObservation::Failed { trial, failure: hls_feed_failure(error) };
             }
         }
@@ -5572,6 +5632,7 @@ pub fn hls_cursor_open(
             start_applied: false,
             live: true,
             live_start_skips: LiveStartSkipBudget::for_live(true),
+            live_splice_skips: LiveStartSkipBudget::for_live(true),
             live_pre_cushion: Vec::new(),
             arrival_drawdown: plx_playback_contract::arrival_drawdown::ArrivalDrawdown::new(),
             live_edge_growth_at: None,
@@ -5608,6 +5669,7 @@ pub fn hls_cursor_open(
         start_applied: false,
         live,
         live_start_skips: LiveStartSkipBudget::for_live(live),
+        live_splice_skips: LiveStartSkipBudget::for_live(live),
         live_pre_cushion: Vec::new(),
         arrival_drawdown: plx_playback_contract::arrival_drawdown::ArrivalDrawdown::new(),
         live_edge_growth_at: None,
@@ -6223,15 +6285,19 @@ where F: FnMut(&crate::hls::Segment, &crate::hls::InheritedAuth,
                 }
                 cursor.live_pre_cushion.clear();
                 cursor.live_start_skips.exhaust();
+                cursor.live_splice_skips.reset();
                 return Ok(Some((segment, output, clock, false)));
             }
-            Err(error) if cursor.skip_live_start(&segment, net, error) => {
+            Err(error) if cursor.skip_live_start(&segment, net, &error) => {
                 if let Some(prev) = cursor.live_pre_cushion.pop() {
                     deferred_after_backtrack.push(segment);
                     cursor.pending.push_front(prev);
                 } else {
                     deferred_after_backtrack.clear();
                 }
+                continue;
+            }
+            Err(error) if cursor.skip_live_splice(&segment, net, &error) => {
                 continue;
             }
             Err(HlsExit::StallAbort(transfer)) => return Ok(Some(hls_stall_abort_outcome(
@@ -6273,7 +6339,7 @@ impl HlsRoundPort<'_> {
                             self.cursor.live_drawdown_with_poll_margin_us(),
                         ));
                     }
-                    let parked = hls_feed_segment(output, self.aq, self.aqa, self.session)?;
+                    let parked = hls_feed_segment(output, self.aq, self.aqa, self.session, self.first_audio_published)?;
                     if parked && self.cursor.live {
                         self.cursor.invalidate_live_publication_anchor();
                     }
@@ -6364,6 +6430,7 @@ fn hls_demux(
     // estimate by the exact cumulative interval.
     session.clock_mut().begin_pause_lane(PauseLane::Hls);
     let mut prefetched: Option<ActiveMedia> = None;
+    let mut first_audio_published = false;
 
     loop {
         let Some(adaptive_session) = adaptive.as_mut() else {
@@ -6377,7 +6444,7 @@ fn hls_demux(
                         cursor.live_drawdown_with_poll_margin_us(),
                     ));
                 }
-                let parked = hls_feed_segment(&output, aq, aqa, session)?;
+                let parked = hls_feed_segment(&output, aq, aqa, session, &mut first_audio_published)?;
                 if parked && cursor.live {
                     cursor.invalidate_live_publication_anchor();
                 }
@@ -6406,6 +6473,7 @@ fn hls_demux(
             round: None, trial: None, origin,
             cursor: &mut cursor, timeline: &mut timeline,
             prefetched: &mut prefetched, session,
+            first_audio_published: &mut first_audio_published,
             aq, aqa, publication_gate: AqPublicationPort(aq),
             net: &mut net, acodec, current: None, reserve: None,
             source: None, candidate: None, segment: None,

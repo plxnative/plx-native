@@ -291,7 +291,7 @@ fn carried_live_state_keeps_segment_failures_strict() {
     let segment = hls_cursor_next(&mut cursor, &mut *aq, &mut net, None).unwrap().unwrap();
     net.carry = Some(SegmentCarry { scope: carry_scope(&segment).to_owned(),
         raster: (1920, 1080), ..Default::default() });
-    assert!(!cursor.skip_live_start(&segment, &net, HlsExit::Failed(HLS_MISSING_IDR)));
+    assert!(!cursor.skip_live_start(&segment, &net, &HlsExit::Failed(HLS_MISSING_IDR)));
     assert_eq!(cursor.live_start_skips, LiveStartSkipBudget::for_live(true));
     crate::aq::aq_destroy(&mut *aq);
 }
@@ -741,5 +741,273 @@ fn live_publication_drawdown_ignores_download_speed_and_invalidates_late_anchors
     assert!(!cursor.live_saw_empty_poll);
     assert_eq!(cursor.arrival_drawdown.peak_us(), 4_000_000);
 
+    crate::aq::aq_destroy(&mut *aq);
+}
+
+#[test]
+fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
+    use plx_playback_contract::demux::{DemuxAdaptive, DemuxMedia, DemuxSubtitle};
+    use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
+    use plx_playback_contract::tracks::TrackNames;
+
+    struct NoSubs;
+    impl DemuxSubtitle for NoSubs {
+        fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+        fn max_header_bytes(&self) -> usize { 0 }
+        fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
+        fn record_tracks(&self) {}
+        fn selected_track(&self) -> i32 { -1 }
+        fn bitmap_budget(&self) -> usize { 0 }
+        fn emit(&mut self, _: u64, _: RawCue) {}
+        fn seek(&mut self, _: u64) {}
+    }
+    struct RecordingMedia {
+        inner: Box<dyn DemuxSession>,
+        first_audio_pts: Vec<i64>,
+    }
+    impl DemuxMedia for RecordingMedia {
+        fn publish(&mut self, effect: DemuxEffect) {
+            if let DemuxEffect::FirstAudioPts(pts) = effect {
+                self.first_audio_pts.push(pts);
+            }
+            self.inner.media().publish(effect);
+        }
+        fn record(&self, _line: &str) {}
+    }
+    struct RecordingSession {
+        media: RecordingMedia,
+    }
+    impl DemuxSession for RecordingSession {
+        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
+        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
+        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
+        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
+        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
+        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
+        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
+    }
+    struct ResetSession;
+    impl Drop for ResetSession {
+        fn drop(&mut self) {
+            crate::shared::FEED_SHARED.reset_session();
+        }
+    }
+    fn no_latch(_: DemuxFault) -> u8 { 0 }
+    fn keep_names(names: TrackNames) -> TrackNames {
+        names
+    }
+
+    let _serial = plx_base::testlock::serial();
+    let _reset = ResetSession;
+    crate::shared::FEED_SHARED.reset_session();
+    let epoch = crate::shared::FEED_SHARED.begin_native_session().expect("native epoch");
+    let inner = crate::demux_clock::FeedDemuxSession::capture(
+        plx_playback_contract::AttemptId::new(9, 1),
+        epoch,
+        crate::demux_clock::DemuxMediaHooks {
+            exit_latch: no_latch,
+            replace_track_names: keep_names,
+        },
+        |_| NoSubs,
+    );
+    let mut session = RecordingSession {
+        media: RecordingMedia {
+            inner,
+            first_audio_pts: Vec::new(),
+        },
+    };
+    let mut aq = crate::aq::aq_new(1024 * 1024);
+    let mut aqa = crate::aq::aq_new(1024 * 1024);
+    let mut first_audio_published = false;
+
+    let mut seg0 = decoded_segment();
+    seg0.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 }];
+    hls_feed_segment(&seg0, &mut *aq, &mut *aqa, &mut session, &mut first_audio_published).unwrap();
+    assert!(!first_audio_published);
+    assert!(session.media.first_audio_pts.is_empty());
+
+    let mut seg5 = decoded_segment();
+    seg5.aus = vec![
+        HlsAu { data: vec![0; 16], pts_ns: 4_928_000_000, key: 1, es: 2 },
+        HlsAu { data: vec![0; 16], pts_ns: 4_949_000_000, key: 1, es: 2 },
+    ];
+    hls_feed_segment(&seg5, &mut *aq, &mut *aqa, &mut session, &mut first_audio_published).unwrap();
+    assert!(first_audio_published);
+    assert_eq!(session.media.first_audio_pts, [4_928_000_000]);
+    assert_eq!(
+        crate::shared::FEED_SHARED.first_audio_pts.load(Ordering::Acquire),
+        4_928_000_000
+    );
+
+    let mut seg6 = decoded_segment();
+    seg6.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 6_000_000_000, key: 1, es: 2 }];
+    hls_feed_segment(&seg6, &mut *aq, &mut *aqa, &mut session, &mut first_audio_published).unwrap();
+    assert_eq!(session.media.first_audio_pts, [4_928_000_000], "FirstAudioPts publishes only once");
+
+    crate::aq::aq_destroy(&mut *aq);
+    crate::aq::aq_destroy(&mut *aqa);
+}
+
+#[test]
+fn continuing_live_stream_skips_bad_splice_cut_and_recovers_on_next_segment() {
+    let mut net = net(
+        vec![
+            ("start.m3u8", media(12, "", false)),
+            ("start.m3u8", media(12, "", false)),
+            ("start.m3u8", media(15, "", false)),
+        ],
+        Arc::new(Observer::default()),
+    );
+    let mut aq = crate::aq::aq_new(1024);
+    let mut cursor = open(&mut aq, &mut net, LIVE_ENTRY);
+
+    // Establish an already-running continuing live stream with valid carried raster on segment scope.
+    let first = hls_read_active_with(
+        &mut cursor,
+        &mut net,
+        Default::default(),
+        &mut None,
+        &mut *aq,
+        None,
+        |segment, _, _, net, _| {
+            net.carry = Some(SegmentCarry {
+                scope: carry_scope(segment).to_owned(),
+                params: Default::default(),
+                raster: (1280, 720),
+                anchors: (None, None),
+            });
+            Ok(decoded_segment())
+        },
+    )
+    .expect("initial segment succeeds")
+    .unwrap();
+    let initial_seq = first.0.sequence;
+
+    // Isolated splice error mid-stream (e.g. commercial boundary) must skip cleanly and recover
+    // on the following cut.
+    let err_seg_1 = initial_seq + 1;
+    let err_seg_2 = err_seg_1 + 2;
+    let mut read = Vec::new();
+    let seg_a = hls_read_active_with(
+        &mut cursor,
+        &mut net,
+        Default::default(),
+        &mut None,
+        &mut *aq,
+        None,
+        |segment, _, _, _, _| {
+            read.push(segment.sequence);
+            if segment.sequence == err_seg_1 {
+                Err(HlsExit::Failed("HLS segment produced no video access units"))
+            } else {
+                Ok(decoded_segment())
+            }
+        },
+    )
+    .expect("continuing live stream must skip isolated bad splice cut")
+    .unwrap();
+    assert_eq!(seg_a.0.sequence, err_seg_1 + 1);
+    assert_eq!(read, [err_seg_1, err_seg_1 + 1]);
+
+    // A second isolated splice failure later in the stream also recovers (budget reset on Ok).
+    let seg_b = hls_read_active_with(
+        &mut cursor,
+        &mut net,
+        Default::default(),
+        &mut None,
+        &mut *aq,
+        None,
+        |segment, _, _, _, _| {
+            if segment.sequence == err_seg_2 {
+                Err(HlsExit::Failed("HLS video packet has no timestamp"))
+            } else {
+                Ok(decoded_segment())
+            }
+        },
+    )
+    .expect("reset splice budget must allow recovering after later commercial breaks")
+    .unwrap();
+    assert_eq!(seg_b.0.sequence, err_seg_2 + 1);
+    crate::aq::aq_destroy(&mut *aq);
+}
+
+#[test]
+fn continuing_live_stream_fails_closed_after_consecutive_splice_budget_exhausted() {
+    let mut net = net(
+        vec![
+            ("start.m3u8", media(12, "", false)),
+            ("start.m3u8", media(12, "", false)),
+            ("start.m3u8", media(30, "", false)),
+        ],
+        Arc::new(Observer::default()),
+    );
+    let mut aq = crate::aq::aq_new(1024);
+    let mut cursor = open(&mut aq, &mut net, LIVE_ENTRY);
+
+    // Establish continuing carry state from the first good segment.
+    let _ = hls_read_active_with(
+        &mut cursor,
+        &mut net,
+        Default::default(),
+        &mut None,
+        &mut *aq,
+        None,
+        |segment, _, _, net, _| {
+            net.carry = Some(SegmentCarry {
+                scope: carry_scope(segment).to_owned(),
+                params: Default::default(),
+                raster: (1280, 720),
+                anchors: (None, None),
+            });
+            Ok(decoded_segment())
+        },
+    )
+    .unwrap();
+
+    // More than 10 consecutive 1 s corrupt cuts must fail closed once the budget runs out.
+    let mut attempts = 0u64;
+    let res = hls_read_active_with(
+        &mut cursor,
+        &mut net,
+        Default::default(),
+        &mut None,
+        &mut *aq,
+        None,
+        |_, _, _, _, _| {
+            attempts += 1;
+            Err(HlsExit::Failed("HLS segment produced no video access units"))
+        },
+    );
+    assert!(matches!(res, Err(HlsExit::Failed("HLS segment produced no video access units"))));
+    assert_eq!(attempts, 11, "10 skips allowed before the 11th fails closed");
+    crate::aq::aq_destroy(&mut *aq);
+}
+
+#[test]
+fn vod_stream_does_not_skip_bad_splice_cut() {
+    let mut net = net(
+        vec![
+            ("start.m3u8", MASTER.into()),
+            ("media.m3u8", media(6, "", true)),
+        ],
+        Arc::new(Observer::default()),
+    );
+    let mut aq = crate::aq::aq_new(1024);
+    let mut cursor = open(&mut aq, &mut net, LIBRARY_ENTRY);
+    let mut attempts = 0usize;
+    let res = hls_read_active_with(
+        &mut cursor,
+        &mut net,
+        Default::default(),
+        &mut None,
+        &mut *aq,
+        None,
+        |_, _, _, _, _| {
+            attempts += 1;
+            Err(HlsExit::Failed("HLS segment produced no video access units"))
+        },
+    );
+    assert!(matches!(res, Err(HlsExit::Failed("HLS segment produced no video access units"))));
+    assert_eq!(attempts, 1, "VOD must fail on the very first broken cut");
     crate::aq::aq_destroy(&mut *aq);
 }
