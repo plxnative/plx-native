@@ -650,8 +650,9 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
 **`relays.json`** — the list of the public Open Watch Party relays, copied unchanged from
 [edde746/openwatchparty](https://github.com/edde746/openwatchparty) at revision `d8c3c2abc753`.
 Licence: **Apache-2.0** (`licenses/Apache-2.0.txt`; the repository's own copy is
-`rust-modules/owp/fixtures/LICENSE`). It is compiled into `plx_owp` (`EMBEDDED_PUBLIC_LIST`) and so into
-`plxnative`: a watch party starts from it until its first refresh (SDK.md §3.1). The rest of
+`rust-modules/owp/fixtures/LICENSE`). It is compiled into `plx_owp` (`EMBEDDED_PUBLIC_LIST`): a watch
+party starts from it until its first refresh (SDK.md §3.1). Until the interface lands only a developer
+build starts a watch party, so a release `plxnative` may leave the list out. The rest of
 `rust-modules/owp/fixtures/` is test data and is not installed (section 6).
 
 ---
