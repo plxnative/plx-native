@@ -618,7 +618,7 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
 - **2.6 Native crash capture: does not apply.** The webOS platform declares the Sentry Native symbols. The Tizen package has no native crash handler.
 - **2.7 Public CA root certificates: does not apply.** `le-roots.pem` is not staged.
 - **2.8** (this section): the Tizen package's own entry for SDL2, SDL2_ttf and FreeType, and where it carries the 1.2 renderer.
-- **2.9 The Open Watch Party relay list: applies as written.** It is compiled into the library.
+- **2.9 The Open Watch Party relay list: applies as written.** It is part of `plx_owp`, which the library links.
 - **3 Dynamically linked: applies with a difference.** It describes the webOS television's libraries. For the Tizen package every library below
   is the Tizen image's own, at that image's versions (none is the table's), and none is distributed here: glibc and `libgcc_s.so.1` (linked,
   `DT_NEEDED`); `libGLESv2.so.2` (linked, required; see 4); libcurl, `libEGL.so.1`, `libecore_wl2.so.1`, `libecore_input.so.1`, `libwayland-egl.so.1`,
