@@ -265,3 +265,6 @@ impl WatchParty {
 #[path = "watch_party_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "watch_party_scenarios_tests.rs"]
+mod scenarios;

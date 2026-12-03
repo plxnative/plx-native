@@ -157,6 +157,10 @@ docker run --rm -p 8080:8080 ghcr.io/edde746/owp-relay@sha256:bd6fa02210a04c82ab
 A second participant is OWP's `owp-peer` (`conformance/peer/` in that repository, Node 22.18 or later):
 `node conformance/peer/owp-peer.js --relay http://<host>:8080 --name Bob join <code> stay`.
 
+The SDK.md §17 scenarios that need no player run against such a relay as ignored tests in
+`app/watch_party_scenarios_tests.rs`: `OWP_RELAY=http://127.0.0.1:<port>` for 1 and 3, and for 4 also
+`OWP_PROXY` and `OWP_PROXY_CONTROL`, a `tools/netloss-proxy.py` in front of the same relay.
+
 ## Registration
 
 `Party` is registered in `ci/machines.ini`, with three child machines: `Link` (one connection), `Lane` (one
