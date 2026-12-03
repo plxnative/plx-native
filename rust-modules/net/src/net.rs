@@ -2943,6 +2943,29 @@ pub fn https_get_public_bounded(url: &str, max_body: usize) -> Result<Resp, Requ
     request_result_evidence(url, &[], "GET", None, API, true, Some(max_body), None, false)
 }
 
+pub const STRICT: Timeouts = Timeouts { connect_s: 5, total_s: 5, total_ms: 0, low_speed_bps: 0, low_speed_s: 0 };
+pub const STRICT_BODY_BYTES: usize = 65_536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrictGetFailure {
+    Request(RequestFailure),
+    Status(u16),
+    NotText,
+}
+
+pub fn strict_get(url: &str) -> Result<String, StrictGetFailure> {
+    strict_get_within(url, STRICT)
+}
+
+fn strict_get_within(url: &str, t: Timeouts) -> Result<String, StrictGetFailure> {
+    let resp = request_evidence(url, &[], "GET", None, t, false, Some(STRICT_BODY_BYTES), None)
+        .map_err(StrictGetFailure::Request)?;
+    if resp.status != 200 {
+        return Err(StrictGetFailure::Status(resp.status));
+    }
+    String::from_utf8(resp.body).map_err(|_| StrictGetFailure::NotText)
+}
+
 fn require_option(rc: c_int, option: &str) -> Result<(), RequestError> {
     if rc == 0 {
         return Ok(());
@@ -4564,6 +4587,10 @@ mod roots_tests;
 #[cfg(test)]
 #[path = "net_response_header_tests.rs"]
 mod response_header_tests;
+
+#[cfg(test)]
+#[path = "net_strict_get_tests.rs"]
+mod strict_get_tests;
 
 /// The `User-Agent` the transport installs: one header value, whichever path sends it.
 #[cfg(test)]
