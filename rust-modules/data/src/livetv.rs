@@ -356,7 +356,28 @@ impl LiveTvState {
         for sid in slots {
             let key = keys.key(sid);
             match self.sources.iter_mut().find(|s| s.sid == sid) {
-                Some(s) if s.key != key => { *s = Source::new(sid, key); dirty = true; }
+                Some(s) if s.key != key => {
+                    let (was, now) = (s.key, key);
+                    // Who is asking, not which token or which connection: a different grant (a revocation, a
+                    // profile switch) or a lost client is another asker, so what it was shown is dropped. A
+                    // retoken keeps the identity and a re-point is the same server on a new client: the lineup
+                    // stays on screen (the Live TV pill and every pill after it sit on it) while it is read
+                    // again, and only a definitive answer replaces it.
+                    let same_asker = was.zip(now).is_some_and(|(was, now)| was.grant == now.grant);
+                    let held = if same_asker { std::mem::take(&mut s.guides) } else { Vec::new() };
+                    let repointed = was.zip(now).is_some_and(|(was, now)| was.instance != now.instance);
+                    let (answered, failed) = (s.answered, s.failed);
+                    if same_asker && !repointed {
+                        s.key = now;
+                        s.guides = held;
+                    } else {
+                        *s = Source::new(sid, key);
+                        s.guides = held;
+                        s.answered = same_asker && answered;
+                        s.failed = same_asker && failed;
+                    }
+                    dirty = true;
+                }
                 Some(_) => {}
                 None => { self.sources.push(Source::new(sid, key)); dirty = true; }
             }

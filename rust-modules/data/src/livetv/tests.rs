@@ -696,3 +696,93 @@ fn single_server_identifies_a_sole_provider_and_returns_none_for_empty_unset_or_
     let two = [ch(s1, "1"), ch(s2, "2")];
     assert_eq!(LiveTvView::for_test(LiveTvStatus::Ready, &two, &[], 1).single_server(), None);
 }
+
+// ---- the lineup outlives a change of the credential that does not change WHO is asking ----
+//
+// The Live TV pill is shown while the lineup is non-empty, and it sits in the middle of the tab strip: a lineup
+// dropped and re-read around sign-in made the pill, and everything to its right, blink and shift under the viewer's
+// press. `ClientKey` is (instance, token, grant): a retoken keeps the identity, a re-point replaces the client of the
+// same server, and only a grant move (revocation, profile switch) or a removed slot is a different asker.
+fn keyed(instance: u32, token: u32, grant: u32) -> ClientKeys {
+    ClientKeys::from_keys([(sid(0), ClientKey { instance, token, grant })])
+}
+fn ready_lineup(stores: &mut Stores, keys: &ClientKeys) {
+    pump(stores, keys, 100);
+    answer(stores, Some(vec![guide(&["2", "10"], 1_000)]));
+    assert!(pump(stores, keys, 100));
+    assert_eq!(stores.livetv_view().channels.len(), 2);
+}
+
+#[test]
+fn livetv_a_retoken_keeps_the_lineup_and_asks_nothing() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let revision = stores.livetv_view().revision();
+    let retoken = keyed(1, 2, 1);
+    pump(&mut stores, &retoken, 101);
+    assert_eq!(stores.livetv_view().channels.len(), 2, "a live-to-live retoken is the same asker: the lineup stays");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Ready);
+    assert_eq!(stores.livetv_view().revision(), revision, "nothing was republished");
+    assert!(stores.take_jobs_of(StoreId::LiveTv).is_empty(), "nothing is re-read for a token that says the same");
+}
+
+#[test]
+fn livetv_a_repoint_keeps_the_lineup_while_it_is_read_again() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    assert_eq!(stores.livetv_view().channels.len(), 2, "the lineup is held until the new client answers");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Ready);
+    let (job, _port) = take(&mut stores);
+    assert_eq!(job.req.server().1.instance, 2, "the re-read goes out under the new client");
+    assert!(matches!(job.req.work, Work::Discover));
+}
+
+#[test]
+fn livetv_a_failed_read_after_a_repoint_does_not_withdraw_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    let (job, port) = take(&mut stores);
+    finish_with(&port, job.addr, job.req, |_| None);
+    pump(&mut stores, &repoint, 101);
+    assert_eq!(stores.livetv_view().channels.len(), 2, "a failure says nothing about whether the server has Live TV");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Ready);
+}
+
+#[test]
+fn livetv_an_answered_read_after_a_repoint_replaces_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    answer(&mut stores, Some(vec![guide(&["5"], 1_000)]));
+    assert!(pump(&mut stores, &repoint, 101));
+    assert_eq!(stores.livetv_view().channels.iter().map(|c| c.vcn.as_str()).collect::<Vec<_>>(), ["5"], "a definitive answer wins");
+}
+
+#[test]
+fn livetv_an_empty_answer_after_a_repoint_withdraws_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    answer(&mut stores, Some(Vec::new()));
+    pump(&mut stores, &repoint, 101);
+    assert!(stores.livetv_view().channels.is_empty(), "the server answered that it has no Live TV");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Empty);
+}
+
+#[test]
+fn livetv_a_grant_move_or_a_removed_slot_still_drops_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    pump(&mut stores, &keyed(1, 2, 2), 101);
+    assert!(stores.livetv_view().channels.is_empty(), "a revocation or a profile switch is a different asker");
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    pump(&mut stores, &ClientKeys::default(), 101);
+    assert!(stores.livetv_view().channels.is_empty(), "a removed server has no lineup");
+}
