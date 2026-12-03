@@ -4668,7 +4668,10 @@ pub unsafe fn hls_demux_segment(
                 av_packet_unref(input.pkt);
                 if live {
                     video_pts_dropped += 1;
-                    continue;
+                    // Bound loss within one cut with the splice policy's count backstop.
+                    if video_pts_dropped < usize::from(LIVE_START_SKIP_MAX_SEGMENTS) {
+                        continue;
+                    }
                 }
                 return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
             };
