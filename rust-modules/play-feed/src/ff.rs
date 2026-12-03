@@ -4398,6 +4398,7 @@ pub struct HlsSegmentOutput {
     pub video_height: i32,
     pub video_tail_ns: i64,
     pub audio_tail_ns: Option<i64>,
+    pub video_pts_dropped: usize,
 }
 
 /// A body with a declared length is complete only after every declared byte reached AVIO.  FFmpeg
@@ -4789,6 +4790,9 @@ pub unsafe fn hls_demux_segment(
         }
         return Err(HlsExit::Failed(HLS_NO_VIDEO_AUS));
     }
+    if video_pts_dropped > video_packets {
+        return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
+    }
     let (synthesized_audio, mut audio_tail_ns) = stamp_segment_audio(&mut audio_stamps,
         first_video_raw_ns.filter(|_| live), clock, &mut aus).map_err(HlsExit::Failed)?;
     // Every AU in this independently decodable segment has been read successfully. Buffer health
@@ -4848,6 +4852,7 @@ pub unsafe fn hls_demux_segment(
         video_height,
         video_tail_ns,
         audio_tail_ns,
+        video_pts_dropped,
     })
 }
 
@@ -6109,6 +6114,7 @@ pub fn hls_stall_abort_outcome(
             video_height: 0,
             video_tail_ns: -1,
             audio_tail_ns: None,
+            video_pts_dropped: 0,
         },
         clock,
         true,
@@ -6236,7 +6242,7 @@ type ActiveMedia = (
 /// The physical read shared by adaptive and fixed HLS. It leaves an aborted
 /// object on the cursor and returns its censored transfer without feeding it.
 fn hls_read_active(
-    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: crate::hls::SegmentTimeline,
+    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: &mut crate::hls::SegmentTimeline,
     prefetched: &mut Option<ActiveMedia>, aq: *mut AuQueue, acodec: &str,
     at_floor: Option<bool>,
 ) -> Result<Option<ActiveMedia>, HlsExit> {
@@ -6247,7 +6253,7 @@ fn hls_read_active(
 }
 
 fn hls_read_active_with<F>(
-    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: crate::hls::SegmentTimeline,
+    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: &mut crate::hls::SegmentTimeline,
     prefetched: &mut Option<ActiveMedia>, aq: *mut AuQueue, at_floor: Option<bool>,
     mut demux: F,
 ) -> Result<Option<ActiveMedia>, HlsExit>
@@ -6255,7 +6261,19 @@ where F: FnMut(&crate::hls::Segment, &crate::hls::InheritedAuth,
     &mut crate::hls::SegmentClock, &mut HlsNet, SegmentAcquisition)
     -> Result<HlsSegmentOutput, HlsExit>,
 {
-    if let Some(round) = prefetched.take() { return Ok(Some(round)); }
+    if let Some(round) = prefetched.take() {
+        if !round.3 {
+            if round.1.video_pts_dropped == 0 {
+                cursor.live_splice_skips.reset();
+            } else if cursor.live
+                && is_continuing_carry(net, &round.0)
+                && cursor.live_splice_skips.try_skip(round.0.duration).is_none()
+            {
+                return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
+            }
+        }
+        return Ok(Some(round));
+    }
     let mut deferred_after_backtrack: Vec<crate::hls::Segment> = Vec::new();
     loop {
         let Some(segment) = hls_cursor_next(cursor, aq, net, None)? else { return Ok(None); };
@@ -6285,7 +6303,14 @@ where F: FnMut(&crate::hls::Segment, &crate::hls::InheritedAuth,
                 }
                 cursor.live_pre_cushion.clear();
                 cursor.live_start_skips.exhaust();
-                cursor.live_splice_skips.reset();
+                if output.video_pts_dropped == 0 {
+                    cursor.live_splice_skips.reset();
+                } else if cursor.live
+                    && is_continuing_carry(net, &segment)
+                    && cursor.live_splice_skips.try_skip(segment.duration).is_none()
+                {
+                    return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
+                }
                 return Ok(Some((segment, output, clock, false)));
             }
             Err(error) if cursor.skip_live_start(&segment, net, &error) => {
@@ -6298,6 +6323,7 @@ where F: FnMut(&crate::hls::Segment, &crate::hls::InheritedAuth,
                 continue;
             }
             Err(error) if cursor.skip_live_splice(&segment, net, &error) => {
+                timeline.commit(clock);
                 continue;
             }
             Err(HlsExit::StallAbort(transfer)) => return Ok(Some(hls_stall_abort_outcome(
@@ -6320,7 +6346,7 @@ impl HlsRoundPort<'_> {
                     return Err(HlsExit::Failed("adaptive active round read repeated"));
                 }
                 let Some(media) = hls_read_active(
-                    self.cursor, self.net, *self.timeline, self.prefetched,
+                    self.cursor, self.net, self.timeline, self.prefetched,
                     self.aq, self.acodec, at_floor,
                 )? else { return Ok(ActiveObservation::Ended { round }); };
                 let acquisition = hls_acquisition(&media.1, media.0.duration, self.cursor.declared_bps);
@@ -6435,7 +6461,7 @@ fn hls_demux(
     loop {
         let Some(adaptive_session) = adaptive.as_mut() else {
             let Some((segment, output, clock, fetch_abandoned)) = hls_read_active(
-                &mut cursor, &mut net, timeline, &mut prefetched, aq, acodec, None,
+                &mut cursor, &mut net, &mut timeline, &mut prefetched, aq, acodec, None,
             )? else { break; };
             let delivered = !output.aus.is_empty();
             if delivered {

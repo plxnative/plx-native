@@ -1456,9 +1456,12 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         _ => decoder_ready && boundary_ready,
     };
     if ready && transport.feed_allowed() {
-        let Some((play_token, recovery)) =
-            shared.reserve_hls_prime_play(prime_kind, candidate_generation, recovery)
-        else {
+        let Some((play_token, recovery)) = shared.reserve_hls_prime_play_with_drawdown(
+            prime_kind,
+            candidate_generation,
+            recovery,
+            Some(live_drawdown_us),
+        ) else {
             return;
         };
         // A paused preroll plays one picture for a viewer who is paused: keep that window silent.
@@ -1924,11 +1927,12 @@ pub fn audio_prime_base_pts(audio_start_fp: Option<i64>, seek_base_pts: i64) -> 
 /// audio with it. Dropping that took 75 s of audio out of a 204 s remux, silently. The
 /// The feed-ahead throttle paces such audio: outside a prime hold it bounds audio to
 /// `MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS` past `pres` (unless `PRES_NONE`), and during an
-/// automatic rebuffer hold (`Rebuffer` or `ProgressiveRebuffer`) it bounds audio to
-/// `AUDIO_SLACK_NS` past `max_fed_video_pts.max(seek_base_pts)` while initial/seek primes
-/// (`Fresh`), `Resume`, and `lead_in` remain exempt. The stale check runs before the throttle in
-/// the lane, so the old unconditional bound dropped an AU more than 5 s past the accepted video
-/// before the throttle could hold it, whether the throttle was active or not.
+/// automatic rebuffer hold (`Rebuffer` or `ProgressiveRebuffer`) once audio has met its decoder
+/// prime (`audio_primed`) it bounds audio to `AUDIO_SLACK_NS` past
+/// `max_fed_video_pts.max(seek_base_pts)` while initial/seek primes (`Fresh`), `Resume`, and
+/// `lead_in` remain exempt. The stale check runs before the throttle in the lane, so the old
+/// unconditional bound dropped an AU more than 5 s past the accepted video before the throttle
+/// could hold it, whether the throttle was active or not.
 ///
 /// An AU in the timeline's lead-in ([`audio_lead_in`]) is never stale, and with no video accepted
 /// yet (`fed_video` 0) there is nothing to measure against.
@@ -1940,14 +1944,17 @@ pub fn audio_stale_ahead(fp: i64, lead_in: bool, fed_video: i64, audio_opened: b
 ///
 /// Outside `prime_play`, audio rides up to `MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS` ahead of `pres`
 /// when `pres` is known. During an automatic rebuffer hold (`rebuffer_hold` = `Rebuffer` or
-/// `ProgressiveRebuffer`), `pres` stays frozen while video stops at `BufferFull`; bounding audio
-/// to `AUDIO_SLACK_NS` past `max_fed_video_pts.max(seek_base_pts)` lets both lanes satisfy decoder
-/// prime (`PRIME_AUDIO_NS`) without piling dozens of seconds of audio inside Starfish ahead of
-/// video. Initial/seek primes (`Fresh`), `Resume`, and lead-in audio (`lead_in`) stay exempt.
+/// `ProgressiveRebuffer`), `pres` stays frozen while video stops at `BufferFull`; once decoder
+/// prime on audio is satisfied (`audio_primed`, i.e. `accepted_abuf >= PRIME_AUDIO_NS`), bounding
+/// audio to `AUDIO_SLACK_NS` past `max_fed_video_pts.max(seek_base_pts)` prevents piling dozens of
+/// seconds of audio inside Starfish ahead of video without stalling a splice gap that exceeds
+/// `AUDIO_SLACK_NS` before audio has primed. Initial/seek primes (`Fresh`), `Resume`, and lead-in
+/// audio (`lead_in`) stay exempt.
 pub fn audio_feed_throttled(
     fp: i64,
     prime_play: bool,
     rebuffer_hold: bool,
+    audio_primed: bool,
     lead_in: bool,
     pres: i64,
     max_fed_video_pts: i64,
@@ -1960,7 +1967,7 @@ pub fn audio_feed_throttled(
         pres != PRES_NONE && fp - pres > MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
     } else if rebuffer_hold {
         let video_anchor = max_fed_video_pts.max(seek_base_pts);
-        fp - video_anchor > AUDIO_SLACK_NS
+        audio_primed && fp - video_anchor > AUDIO_SLACK_NS
     } else {
         false
     }
@@ -2043,10 +2050,13 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         if fp < 0 {
             fp = 0;
         }
+        let audio_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
+        let audio_primed = eng.max_fed_audio_pts - audio_base >= PRIME_AUDIO_NS;
         if audio_feed_throttled(
             fp,
             eng.prime_play,
             rebuffer_hold,
+            audio_primed,
             lead_in,
             pres,
             eng.max_fed_video_pts,
@@ -2057,7 +2067,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         let starved = lane_starved(
             eng.prime_play,
             eng.max_fed_audio_pts,
-            audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts),
+            audio_base,
             PRIME_AUDIO_NS,
             pres,
         );
@@ -2481,30 +2491,34 @@ mod audio_stale_ahead_tests {
         let fed_video = 42_000_000_000;
 
         assert!(
-            !audio_feed_throttled(fed_video + AUDIO_SLACK_NS, true, true, false, seek_base, fed_video, seek_base),
-            "rebuffer hold allows audio up to AUDIO_SLACK_NS past accepted video"
+            !audio_feed_throttled(fed_video + AUDIO_SLACK_NS, true, true, true, false, seek_base, fed_video, seek_base),
+            "rebuffer hold allows audio up to AUDIO_SLACK_NS past accepted video once primed"
         );
         assert!(
-            audio_feed_throttled(fed_video + AUDIO_SLACK_NS + 1, true, true, false, seek_base, fed_video, seek_base),
-            "rebuffer hold stops feeding audio more than AUDIO_SLACK_NS past accepted video"
+            audio_feed_throttled(fed_video + AUDIO_SLACK_NS + 1, true, true, true, false, seek_base, fed_video, seek_base),
+            "rebuffer hold stops feeding audio more than AUDIO_SLACK_NS past accepted video once audio has primed"
         );
         assert!(
-            !audio_feed_throttled(fed_video + 5_500_000_000, true, false, false, seek_base, fed_video, seek_base),
+            !audio_feed_throttled(fed_video + AUDIO_SLACK_NS + 2_000_000_000, true, true, false, false, seek_base, fed_video, seek_base),
+            "rebuffer hold must not withhold audio before audio meets decoder prime across a splice gap"
+        );
+        assert!(
+            !audio_feed_throttled(fed_video + 5_500_000_000, true, false, true, false, seek_base, fed_video, seek_base),
             "initial and seek primes remain exempt for backpressured progressive/MKV queues"
         );
         assert!(
-            !audio_feed_throttled(fed_video + 35_000_000_000, true, true, true, seek_base, fed_video, seek_base),
+            !audio_feed_throttled(fed_video + 35_000_000_000, true, true, true, true, seek_base, fed_video, seek_base),
             "lead-in stays exempt so late-starting audio tracks can open the pipeline"
         );
         assert!(
-            audio_feed_throttled(seek_base + AUDIO_SLACK_NS + 1, true, true, false, seek_base, 0, seek_base),
+            audio_feed_throttled(seek_base + AUDIO_SLACK_NS + 1, true, true, true, false, seek_base, 0, seek_base),
             "seek_base_pts floors the anchor before video advances past it"
         );
 
         let pres = 10_000_000_000;
-        assert!(!audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS, false, false, false, pres, fed_video, seek_base));
-        assert!(audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS + 1, false, false, false, pres, fed_video, seek_base));
-        assert!(!audio_feed_throttled(pres + 50_000_000_000, false, false, false, PRES_NONE, fed_video, seek_base));
+        assert!(!audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS, false, false, true, false, pres, fed_video, seek_base));
+        assert!(audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS + 1, false, false, true, false, pres, fed_video, seek_base));
+        assert!(!audio_feed_throttled(pres + 50_000_000_000, false, false, true, false, PRES_NONE, fed_video, seek_base));
     }
 
     #[test]

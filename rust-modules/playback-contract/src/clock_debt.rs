@@ -1,6 +1,9 @@
-//! **Clock debt**: the pure value step that says a direct-play (progressive Original) stream's native
-//! clock is no longer keeping up with the wall, so the Feed should hold it and show Buffering instead
-//! of playing in slow motion and then catching up by dropping frames.
+//! **Clock debt**: the pure value step that says a stream's native clock is no longer keeping up
+//! with the wall, so the Feed should hold it and show Buffering instead of playing in slow motion
+//! and then catching up by dropping frames. Shared by progressive Original
+//! (`DebtParams::PROGRESSIVE`, [`ClockDebt::step`], gated by video queue bytes `<= 1 MiB`) and
+//! segmented HLS / Live TV (`DebtParams::SEGMENTED_HLS`, [`ClockDebt::step_with_gate`], gated by
+//! content-time reserve `<= HLS_DEBT_RESERVE_GATE_MS`).
 //!
 //! The controlled quantity is the debt: the sum over wall time of `wall advance - position advance`
 //! of the native position callback. A stream whose link delivers less than the file needs plays in
@@ -13,12 +16,15 @@
 //!
 //! It is a value step of the same kind as the abr estimators, not an Event/Effect machine: a sample
 //! goes in, the next state comes out, and it reads no clock, no queue and no global (the caller
-//! supplies the callback's wall ms, its position, the app video queue's bytes and whether the clock
-//! may be judged at all, all as data). A step that is ineligible, whose gap since the previous sample
-//! exceeds [`DEBT_STALE_GAP_MS`], or whose video queue holds more than the gate, resets `S` and the
-//! debt since the reset to zero: a clock that went silent is the dead-link arm's job (the silence
-//! observation, `play-feed`'s `native_clock_stopped`), and a queue that still holds media is not
-//! starved, so the debt is only ever counted while the queue is empty. After an ineligible sample,
+//! supplies the callback's wall ms, its position, the reserve-sufficiency gate — derived from app
+//! video queue bytes via `step` or content-time reserve via `step_with_gate` — and whether the
+//! clock may be judged at all, all as data). A step that is ineligible, whose gap since the
+//! previous sample exceeds [`DEBT_STALE_GAP_MS`], or whose caller-supplied reserve is sufficient
+//! (`video_queue_bytes > gate_bytes` or `reserve_sufficient`), resets `S` and the debt since the
+//! reset to zero: a clock that went silent is the dead-link arm's job (the silence observation,
+//! `play-feed`'s `native_clock_stopped`), and a stream still holding reserve above its gate is not
+//! starved, so debt is only ever accumulated once reserve drops to or below the gate. After an
+//! ineligible sample,
 //! or a reset to [`ClockDebt::Ineligible`], the clock is not judged again until its position has
 //! moved [`DEBT_SETTLE_NS`] past where it restarted: a clock starting runs behind the wall while the
 //! pipeline spins up, and that is not starvation.

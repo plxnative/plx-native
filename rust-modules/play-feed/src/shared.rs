@@ -60,16 +60,16 @@ impl HlsRecoveryEpoch {
         }
     }
 
-    fn begin(&mut self) {
-        self.begin_with_debt(0);
-    }
-
     fn begin_with_debt(&mut self, pre_pause_debt_us: i64) {
         *self = Self {
             active: true,
             pre_pause_debt_us: pre_pause_debt_us.max(0),
             ..Self::idle()
         };
+    }
+
+    fn rebase(&mut self) {
+        self.begin_with_debt(self.pre_pause_debt_us);
     }
 
     fn observe(&mut self, acquisition_us: u64, media: std::time::Duration) {
@@ -1212,7 +1212,7 @@ impl Shared {
     #[cfg(any(test, feature = "test-support"))]
     pub fn begin_hls_recovery(&self) {
         let mut clock = self.hls_clock.lock().unwrap_or_else(|e| e.into_inner());
-        clock.recovery.begin();
+        clock.recovery.begin_with_debt(0);
         // Compatibility for the existing direct state-machine tests: production enters Held via
         // `complete_hls_rebuffer_pause`, while those tests construct the same boundary explicitly.
         if matches!(
@@ -1607,12 +1607,31 @@ impl Shared {
         expected_candidate: u64,
         expected_recovery: HlsRecoveryEpoch,
     ) -> Option<(u64, HlsRecoveryEpoch)> {
+        self.reserve_hls_prime_play_with_drawdown(
+            expected_kind,
+            expected_candidate,
+            expected_recovery,
+            None,
+        )
+    }
+
+    pub fn reserve_hls_prime_play_with_drawdown(
+        &self,
+        expected_kind: HlsPrimeKind,
+        expected_candidate: u64,
+        expected_recovery: HlsRecoveryEpoch,
+        expected_live_drawdown_us: Option<u64>,
+    ) -> Option<(u64, HlsRecoveryEpoch)> {
         let mut clock = self.hls_clock.lock().unwrap_or_else(|e| e.into_inner());
         if self.hls_trial_reserve_ms.load(Ordering::Acquire) >= 0
             || clock.automatic.is_some()
             || self.hls_candidate_generation.load(Ordering::Acquire) != expected_candidate
             || expected_candidate & 1 != 0
             || (expected_kind == HlsPrimeKind::Rebuffer && clock.recovery != expected_recovery)
+            || (expected_kind == HlsPrimeKind::Rebuffer
+                && expected_live_drawdown_us.is_some_and(|expected| {
+                    self.hls_live_drawdown_us.load(Ordering::Acquire) != expected
+                }))
             || clock.user_held
         {
             return None;
@@ -1749,7 +1768,7 @@ impl Shared {
                 hold: ClockHold::Rebuffer,
             }
         ) {
-            clock.recovery.begin();
+            clock.recovery.rebase();
         }
         let Some(settled) = generation.checked_add(1) else {
             // Remain odd/fenced forever rather than letting an ancient generation become current.
@@ -2601,7 +2620,7 @@ mod tests {
     #[test]
     fn recovery_closes_the_actual_pause_epoch_not_a_permutation_of_history() {
         let mut epoch = HlsRecoveryEpoch::idle();
-        epoch.begin();
+        epoch.begin_with_debt(0);
         epoch.observe(2_500_000, std::time::Duration::from_secs(2));
         assert_eq!(epoch.debt_us, 500_000);
         assert!(
@@ -2622,11 +2641,11 @@ mod tests {
     #[test]
     fn a_new_hold_carries_no_debt_from_an_old_slow_segment() {
         let mut epoch = HlsRecoveryEpoch::idle();
-        epoch.begin();
+        epoch.begin_with_debt(0);
         epoch.observe(9_000_000, std::time::Duration::from_secs(2));
         assert_eq!(epoch.debt_us, 7_000_000);
 
-        epoch.begin();
+        epoch.begin_with_debt(0);
         epoch.observe(500_000, std::time::Duration::from_secs(2));
         assert_eq!(epoch.completed, 1);
         assert_eq!(epoch.debt_us, -1_500_000);
@@ -3234,6 +3253,76 @@ mod tests {
         assert_eq!(s.dg_abr_mode.load(Ordering::Relaxed), 0);
         assert_eq!(s.dg_abr_kbps.load(Ordering::Relaxed), 0);
         assert_eq!(s.dg_abr_declared_kbps.load(Ordering::Relaxed), -1);
+    }
+
+    #[test]
+    fn candidate_settlement_preserves_pre_pause_debt_for_active_rebuffer() {
+        let s = Shared::new();
+        let pause = s
+            .prepare_hls_rebuffer_pause_with_debt(402_000)
+            .expect("reserve pause");
+        assert_eq!(
+            s.complete_hls_rebuffer_pause(pause, true),
+            HlsPauseCompletion::Accepted
+        );
+        s.observe_hls_recovery(96_000, Duration::from_secs(2));
+
+        let candidate = s
+            .begin_hls_candidate_transition(None)
+            .expect("arm candidate transition");
+        assert!(s.settle_hls_candidate_transition(candidate));
+
+        let rebased = s.hls_recovery();
+        assert!(rebased.active);
+        assert_eq!(rebased.completed, 0, "candidate settlement clears completed segments");
+        assert_eq!(rebased.debt_us, 0, "candidate settlement clears acquisition debt");
+        assert_eq!(rebased.runway_us, 0, "candidate settlement clears acquisition runway");
+        assert_eq!(
+            rebased.pre_pause_debt_us, 402_000,
+            "pre_pause_debt_us must survive rebase across the same active rebuffer pause"
+        );
+        assert_eq!(rebased.effective_runway_us(4_500_000), 5_602_000);
+    }
+
+    #[test]
+    fn reserve_hls_prime_play_rejects_stale_live_drawdown() {
+        let s = Shared::new();
+        let pause = s.prepare_hls_rebuffer_pause().expect("reserve pause");
+        assert_eq!(
+            s.complete_hls_rebuffer_pause(pause, true),
+            HlsPauseCompletion::Accepted
+        );
+        s.observe_hls_recovery(96_000, Duration::from_secs(6));
+        s.hls_live_drawdown_us.store(2_000_000, Ordering::Release);
+
+        let generation = s.hls_candidate_generation.load(Ordering::Acquire);
+        let recovery = s.hls_recovery();
+        let sampled_drawdown = s.hls_live_drawdown_us.load(Ordering::Acquire);
+
+        // Concurrent delivery raises live drawdown after readiness was evaluated.
+        s.hls_live_drawdown_us.store(6_000_000, Ordering::Release);
+        assert!(
+            s.reserve_hls_prime_play_with_drawdown(
+                HlsPrimeKind::Rebuffer,
+                generation,
+                recovery,
+                Some(sampled_drawdown),
+            )
+            .is_none(),
+            "Play reservation must abort if live drawdown grew since the readiness check"
+        );
+
+        let fresh_drawdown = s.hls_live_drawdown_us.load(Ordering::Acquire);
+        assert!(
+            s.reserve_hls_prime_play_with_drawdown(
+                HlsPrimeKind::Rebuffer,
+                generation,
+                recovery,
+                Some(fresh_drawdown),
+            )
+            .is_some(),
+            "retry with the fresh drawdown snapshot succeeds"
+        );
     }
 }
 
