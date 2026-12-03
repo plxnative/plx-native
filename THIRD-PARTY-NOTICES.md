@@ -540,9 +540,9 @@ host, a request to that host starts there instead of repeating the handshake the
 redirect is a request of its own, verified against the television's own store, and is offered this
 file only if its target is itself a `*.plex.direct` name that fails the same way.
 
-The Watch Party runtime (`rust-modules/src/app/adapters/watch_party.rs`) also uses this file, as the whole
-trust store of its `wss://` connections to the Open Watch Party relays (2.9), whose certificates Let's
-Encrypt issues. When the file is missing, those connections use the television's own store.
+The Watch Party runtime (`rust-modules/src/app/adapters/watch_party.rs`) also uses this file, as the CA
+file of its `wss://` connections to the Open Watch Party relays (2.9), whose certificates Let's Encrypt
+issues. When the file is missing, those connections use the television's own store.
 
 ### 2.8 The Tizen package: SDL2, SDL2_ttf and FreeType, statically linked into `libplx.so`, and the ASS renderer beside it
 
@@ -755,14 +755,14 @@ package, and therefore carry no obligation discharged here: **libjpeg-turbo**
 **jsmpeg** (a host-side development tool; `tools/stream-screen.py` downloads it at the upstream commit
 `ci/dependencies.json` pins, so no copy of it is in the repository; its licence is `licenses/jsmpeg.txt`), and
 the **Open Watch Party** conformance data described below. None of the three is present in the installed application,
-apart from the one file of the third that §2.9 lists.
+apart from the relay list of the third that a build may carry (§2.9).
 
 The Open Watch Party data in `rust-modules/owp/fixtures/` holds test vectors,
 descriptor and `setMedia` examples and the public relay list, copied unchanged from
 [edde746/openwatchparty](https://github.com/edde746/openwatchparty) at revision `d8c3c2abc753`
 (Apache-2.0, its text in `rust-modules/owp/fixtures/LICENSE`, the file list and hashes in that
 directory's `README.md`). The `plx_owp` tests read them, and none of them is installed except the relay
-list `relays.json`, which is compiled into `plx_owp` and listed in §2.9.
+list `relays.json`, which is compiled into `plx_owp` and which a build may carry (§2.9).
 
 ## Source-only attribution
 

@@ -3219,7 +3219,8 @@ pub mod keypin {
     /// that name belongs to [`super::post_ca`]'s telemetry bundle, which is a different trust
     /// decision for a different set of hosts.
     pub const ROOTS_FILE: &str = "le-roots.pem";
-    /// The only host names the bundled roots are ever offered for.
+    /// The only host names the roots-mode fallback offers the bundle for; a relay's `wss://` sets it
+    /// outright.
     const PLEX_DIRECT_SUFFIX: &str = ".plex.direct";
 
     /// libcurl 60 with a date verify result: the one failure a wrong clock explains.

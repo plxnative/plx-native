@@ -139,9 +139,9 @@ thread per connection running `plx_net::ws`, one per list fetch running `plx_net
 - `Close` only queues the close frame with the party's code; the thread's cancel flag is never raised for it,
   since a raised flag sends 1001 instead. The flag is raised only when the app exits with a connection still
   open after `EXIT_WAIT_MS` (1 s), once the exit's `Close` has run.
-- A relay's `wss://` trusts only `pkg/le-roots.pem` (`keypin::roots_bundle`), so a relay must chain to an ISRG
-  root; the public relays do, through roots an older device store may not carry. Without the file it uses the
-  device store, as the list fetch to `openwatch.party` always does.
+- A relay's `wss://` sets `pkg/le-roots.pem` (`keypin::roots_bundle`) as its CA file, as the `*.plex.direct`
+  fallback does: the public relays chain to an ISRG root an older device store may not carry. Without the file
+  it uses the device store, as the list fetch to `openwatch.party` always does.
 - `Command`, `Resolve` and `Probe` cannot occur yet: no player is attached and the party runs with
   `resolver: false`. If one did, it is answered as failed, never left waiting: `Command` and `Resolve` with an
   error, `Probe` with no duration.
