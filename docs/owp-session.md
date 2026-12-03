@@ -139,10 +139,12 @@ thread per connection running `plx_net::ws`, one per list fetch running `plx_net
 - `Close` only queues the close frame with the party's code; the thread's cancel flag is never raised for it,
   since a raised flag sends 1001 instead. The flag is raised only when the app exits with a connection still
   open after `EXIT_WAIT_MS` (1 s), once the exit's `Close` has run.
-- A relay's `wss://` trusts `pkg/le-roots.pem` (`keypin::roots_bundle`): the relays chain to ISRG roots an older
-  set may not carry. The list fetch to `openwatch.party` uses the device store.
+- A relay's `wss://` trusts only `pkg/le-roots.pem` (`keypin::roots_bundle`), so a relay must chain to an ISRG
+  root; the public relays do, through roots an older device store may not carry. Without the file it uses the
+  device store, as the list fetch to `openwatch.party` always does.
 - `Command`, `Resolve` and `Probe` cannot occur yet: no player is attached and the party runs with
-  `resolver: false`. If one did, it is answered with an error, never left waiting.
+  `resolver: false`. If one did, it is answered as failed, never left waiting: `Command` and `Resolve` with an
+  error, `Probe` with no duration.
 
 Until the interface lands, a developer build reaches it through two triggers. `/tmp/plxnative-owprelay` holds a
 relay base, such as `http://192.168.1.5:8080`, and `/tmp/plxnative-owp` one command: `create`, `join <code>` or

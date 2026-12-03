@@ -178,8 +178,9 @@ const CURLOPT_PINNEDPUBLICKEY: c_int = 10230;
 
 /// `CURLOPT_CAINFO` (OBJECTPOINT + 65) — a path to a PEM bundle to verify the peer against,
 /// INSTEAD of whatever trust store this firmware shipped with in 2019. Production sets it in two
-/// places only: [`Tls::CaBundle`] (the telemetry bundle) and [`keypin::apply_roots`] (the
-/// `*.plex.direct` fallback, after the device store has already said no).
+/// places only: [`Tls::CaBundle`] (the telemetry bundle, and `le-roots.pem` for an Open Watch Party
+/// relay's `wss://`) and [`keypin::apply_roots`] (the `*.plex.direct` fallback, after the device
+/// store has already said no).
 ///
 /// **It is not pinning and must not be read as pinning**, which is the confusion
 /// [`CURLOPT_PINNEDPUBLICKEY`]'s own doc exists to prevent from the other side: this selects which
@@ -3292,7 +3293,8 @@ pub mod keypin {
     /// request then fails as it always did, with the strict attempt's own verify result, instead of
     /// handing libcurl a `CURLOPT_CAINFO` it cannot load (rc 77 on every `*.plex.direct` request
     /// that lacked an issuer). Fail-closed either way; said once per process, since it does not
-    /// change between requests.
+    /// change between requests. An Open Watch Party relay's `wss://` uses it too, and on `None`
+    /// verifies against the device store instead.
     pub fn roots_bundle() -> Option<String> {
         #[cfg(any(test, feature = "test-support"))]
         let path = test_roots::get().map_or_else(|| plx_base::paths::in_app_dir(ROOTS_FILE), std::path::PathBuf::from);

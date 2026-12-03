@@ -57,6 +57,9 @@ looking at:
   one does not count), never for plex.tv or telemetry. A redirect is a request of its own: it is
   verified against the television's own store like any other, and the bundle is offered for it only
   if its target is itself a `*.plex.direct` name that fails the same way.
+  An Open Watch Party relay's `wss://` is verified against `le-roots.pem` alone, since the relays
+  chain to those roots; without the file it uses the television's own store
+  (`app/adapters/watch_party.rs`).
   When the bundle verifies the chain and only the dates fail (a wrong clock too), the remembered
   key above is still tried. Stable builds refuse
   any PMS control or media URL that would carry a Plex token over plaintext HTTP, with one
