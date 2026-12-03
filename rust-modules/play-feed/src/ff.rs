@@ -4779,7 +4779,7 @@ pub unsafe fn hls_demux_segment(
 
     if video_pts_dropped > 0 {
         plx_base::eventlog::log(&format!(
-            "hls: segment={} dropped {} video packet(s) without timestamp",
+            "hls: video-no-pts segment={} dropped={}",
             segment.sequence, video_pts_dropped,
         ));
     }
