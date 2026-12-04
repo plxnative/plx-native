@@ -105,7 +105,7 @@ impl BrowseContext {
     fn capture(stores: &plx_data::stores::Stores, feed_enabled: bool) -> Self {
         let (live_tv_channels, live_tv_source) = if feed_enabled {
             let live = stores.livetv_view();
-            (live.channels.len(), live.single_server())
+            (live.presence_channels(), live.presence_single_server())
         } else {
             (0, None)
         };
@@ -660,6 +660,12 @@ pub(crate) struct BridgeRetained {
     session_ready: Option<(u64, plx_session::auth::owner::ProfileScope, plx_plex::plex::session::ServerRef, String, plx_session::auth::owner::ReadyInstall)>,
     /// The seat the per-profile cells (the player settings and trailer autoplay) were last restored for ([`SeatWatch`]).
     seat_watch: SeatWatch,
+    /// Last server catalog inputs observed (`(tenure, visible_gen, user, stamp, browse_stamp, live_definitive)`),
+    /// skipping catalog export and `Session` lookups on steady frames.
+    last_catalog_check: Option<(u64, u64, String, String, (u32, u32, usize, usize), Vec<(plx_plex::plex::ServerId, u32)>)>,
+    /// Last server catalog snapshot enqueued for off-thread persistence (`(tenure, stamp, user, catalog)`),
+    /// deduplicating frame-rate writes while the storage worker finishes saving.
+    last_catalog_written: Option<(u64, String, String, Vec<plx_plex::plex::session::CachedServerCatalog>)>,
 
     /// The open Player HUD page's channel and what it was last sent ([`Bridge::huds_publish`]).
     huds_pages: Vec<(std::sync::mpsc::Sender<plx_screens::hud_settings::HudList>, u64, Option<bool>)>,
@@ -860,6 +866,14 @@ impl BridgeRetained {
     /// read now (`route::recall_all`) and kept nowhere, so a profile publication, this process's own
     /// write and a re-seeded mirror are all seen by the next step without a refresh to forget.
     fn livetv_input<'a>(&'a self, keys: &'a plx_plex::plex::ClientKeys) -> plx_data::livetv::LiveTvInput<'a> {
+        self.livetv_input_seeded(keys, &[])
+    }
+
+    fn livetv_input_seeded<'a>(
+        &'a self,
+        keys: &'a plx_plex::plex::ClientKeys,
+        seeded: &'a [(plx_plex::plex::ServerId, u32)],
+    ) -> plx_data::livetv::LiveTvInput<'a> {
         plx_data::livetv::LiveTvInput {
             keys,
             now: self.clock.map(super::clock::Reading::unix_s),
@@ -867,7 +881,7 @@ impl BridgeRetained {
                 None => plx_data::livetv::RecentSeat::Unseated,
                 Some(user) => plx_data::livetv::RecentSeat::Seated(plx_media::route::recall_all::<RecentChannelEntry>(user)),
             },
-            seeded: &[],
+            seeded,
         }
     }
 
@@ -1080,6 +1094,8 @@ impl BridgeRetained {
             api_profile_admission: None,
             session_ready: None,
             seat_watch: SeatWatch::new(),
+            last_catalog_check: None,
+            last_catalog_written: None,
 
             huds_pages: Vec::new(),
             huds_profile_seated: false,
@@ -2246,7 +2262,7 @@ impl Bridge<'_> {
 
     pub(crate) fn livetv_available(&self) -> bool {
         self.retained.screen_inputs.backends.feed
-            && !self.livetv_view().channels.is_empty()
+            && self.livetv_view().presence_channels() > 0
             && self.retained.directory.view().live_tv_pinned()
     }
 
@@ -2255,7 +2271,8 @@ impl Bridge<'_> {
     pub(crate) fn livetv_pump(&mut self) -> bool {
         if !self.retained.screen_inputs.backends.feed { return false; }
         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-        let changed = self.stores.livetv_pump(&self.retained.livetv_input(&self.retained.client_keys));
+        let seeded = Self::seeded_live_tv(&self.retained.client_keys);
+        let changed = self.stores.livetv_pump(&self.retained.livetv_input_seeded(&self.retained.client_keys, &seeded));
         self.start_store_jobs_of(StoreId::LiveTv);
         changed
     }
@@ -2267,9 +2284,96 @@ impl Bridge<'_> {
                 && self.stores.livetv_run(cmd, &self.retained.livetv_input(&none));
         }
         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-        let changed = self.stores.livetv_run(cmd, &self.retained.livetv_input(&self.retained.client_keys));
+        let seeded = if matches!(cmd, plx_data::livetv::LiveTvCmd::Reset) {
+            Vec::new()
+        } else {
+            Self::seeded_live_tv(&self.retained.client_keys)
+        };
+        let changed = self.stores.livetv_run(cmd, &self.retained.livetv_input_seeded(&self.retained.client_keys, &seeded));
         self.start_store_jobs_of(StoreId::LiveTv);
         changed
+    }
+
+    fn seeded_live_tv(keys: &plx_plex::plex::ClientKeys) -> Vec<(plx_plex::plex::ServerId, u32)> {
+        let Some(session) = plx_plex::plex::session::peek_settled() else {
+            return Vec::new();
+        };
+        let seat = plx_plex::plex::session::current_seat();
+        let catalog = plx_plex::plex::session::stored_server_catalog(&session, &seat);
+        if catalog.is_empty() {
+            return Vec::new();
+        }
+        keys.slots()
+            .filter(|sid| *sid != plx_plex::plex::ServerId::UNSET)
+            .filter_map(|sid| {
+                let machine = keys.machine_of(sid)?;
+                let count = catalog
+                    .iter()
+                    .find(|entry| entry.machine_id == machine)
+                    .and_then(|entry| entry.live_tv_channels)?;
+                Some((sid, count))
+            })
+            .collect()
+    }
+
+    fn persist_server_catalog_if_changed(&mut self) {
+        let Some(session) = plx_plex::plex::session::peek_settled() else {
+            return;
+        };
+        let seat = plx_plex::plex::session::current_seat();
+        let plx_plex::plex::session::Seat::Seated { ref user, ref stamp } = seat else {
+            return;
+        };
+        let tenure = plx_plex::plex::session::tenure();
+        let visible_gen = plx_plex::plex::session::visible_generation();
+        let browse_stamp = self.stores.browse.borrow().catalog_stamp();
+        let live_definitive = {
+            let live_view = self.stores.livetv_view();
+            let slice = live_view.definitive_presence();
+            if let Some((ct, cg, cu, cs, cb, cl)) = &self.retained.last_catalog_check {
+                if *ct == tenure
+                    && *cg == visible_gen
+                    && cu == user
+                    && cs == stamp
+                    && *cb == browse_stamp
+                    && cl.as_slice() == slice
+                {
+                    return;
+                }
+            }
+            slice.to_vec()
+        };
+        self.retained.last_catalog_check = Some((
+            tenure,
+            visible_gen,
+            user.clone(),
+            stamp.clone(),
+            browse_stamp,
+            live_definitive.clone(),
+        ));
+        let existing = plx_plex::plex::session::stored_server_catalog(&session, &seat);
+        let Some(catalog) = self
+            .stores
+            .browse
+            .borrow()
+            .export_server_catalog(&live_definitive, existing)
+        else {
+            return;
+        };
+        if let Some((prev_tenure, prev_stamp, prev_user, prev_catalog)) = &self.retained.last_catalog_written {
+            if *prev_tenure == tenure
+                && prev_stamp == stamp
+                && prev_user == user
+                && prev_catalog == &catalog
+            {
+                return;
+            }
+        }
+        self.retained.last_catalog_written =
+            Some((tenure, stamp.clone(), user.clone(), catalog.clone()));
+        super::preferences::keep_capability("server catalog", move |write| {
+            plx_plex::plex::session::persist_profile_server_catalog(write, catalog)
+        });
     }
 
     /// A live channel's plan landed: note the channel it asked for. The landing is the gate: `pump_play`
@@ -4170,8 +4274,10 @@ fn frame_ingest(
     if rig.retained.home_io.is_none() {
         plx_base::storage_worker::pump_retained();
         rig.land_session_cache(d);
+        rig.livetv_pump();
         let outcome = rig.browse_discover_pump();
         execute_endpoint_outcomes(d, outcome.endpoints);
+        rig.persist_server_catalog_if_changed();
     }
     // A Related window that landed is installed here, ahead of the notices below, so the Detail
     // page is told of it in the frame that first draws it (`MetadataStore::pump_related`).

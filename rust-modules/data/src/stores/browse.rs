@@ -380,6 +380,10 @@ impl BrowseStore {
         self.state.export_server_catalog(live_definitive, existing)
     }
 
+    pub fn catalog_stamp(&self) -> (u32, u32, usize, usize) {
+        self.state.catalog_stamp()
+    }
+
     /// Project an already-seeded table without adopting the live roster. The caller supplies
     /// registry current independently of section selection; seed/command helpers resolve pins.
     #[cfg(any(test, feature = "test-support"))]

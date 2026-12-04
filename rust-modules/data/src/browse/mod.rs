@@ -2962,6 +2962,16 @@ impl BrowseState {
             Some(out)
         }
     }
+    /// Lightweight stamp for callers polling `export_server_catalog` at frame rate so unchanged
+    /// frames skip scanning `sources`/`sections` and allocating `Vec`s.
+    pub fn catalog_stamp(&self) -> (u32, u32, usize, usize) {
+        (
+            self.sections_gen,
+            self.gen,
+            self.sources.len(),
+            self.sources.iter().filter(|s| s.sections_done).count(),
+        )
+    }
     #[cfg(test)]
     fn record_pins(&mut self, asked: bool, touched: &[bool])
         -> Option<plx_plex::plex::session::HomePins> {
