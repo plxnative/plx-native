@@ -133,7 +133,8 @@ fn caption_geometry_for_block(
 /// A face other than Inter is drawn through the text facade (`plx_gfx::caption_run`) from the very file
 /// the subtitles use, at the em that gives Inter Bold's cap height at this size (the libass style's own
 /// rule, `text_style::font_size_for`), on Inter's baseline. A face whose file is missing (LG Display off
-/// the television) draws Inter, as the subtitles then do.
+/// the television) draws Inter, as the subtitles then do, and so does a sample holding a letter the face
+/// does not map (`caption_run` reads its cmap), where libass would fall back to Inter for that letter.
 pub fn draw_caption_sample(
     p: Painter,
     text: &str,
@@ -283,12 +284,17 @@ fn caption_layout(lines: usize, scale: f32, baseline: f32, floor: f32) -> Captio
 }
 
 /// **The highest `controls_top_y` a HUD may report**: the top at which a caption block of
-/// [`CAPTION_ANCHOR_LINES`] lines at the largest `SubtitleSize` and the highest `SubtitlePosition`
+/// [`CAPTION_ANCHOR_LINES`] lines at the largest NAMED `SubtitleSize` (Huge, 180 %) and the highest `SubtitlePosition`
 /// still fits between [`SAFE`]'s top and the baseline [`caption_geometry_for`] lifts it to. A band
 /// whose row top is above it would push that block off the safe area. Computed from the shared
 /// `size_scale`, `position_lift` and `caption_layout`, so it follows them, and rounded UP to a whole
 /// pixel so the bound is never optimistic. A plain fn on purpose: a lazy static would be a new
 /// global. Not a `MAX_*` constant, so `ci/list-caps.ini` has nothing to classify.
+///
+/// A size the style page sets above Huge (to `SubtitleSize::MAX_PCT`, 200 %) is not what this bound
+/// promises: under a band at the bound such a block is held on the screen by the layout's own fit and
+/// the lift's clamp, not inside `SAFE` (`a_size_above_huge_stays_on_screen_at_the_bound`). Raising the
+/// bound to it would fail every HUD package whose control row sits between the two tops.
 pub fn min_controls_top_y() -> f32 {
     use plx_plex::plex::session::{SubtitlePosition, SubtitleSize};
     let scale = SubtitleSize::LADDER.iter().map(|&s| size_scale(s)).fold(0.0, f32::max);

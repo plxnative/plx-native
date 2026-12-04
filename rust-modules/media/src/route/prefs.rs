@@ -145,14 +145,14 @@ macro_rules! packed_by_index {
 }
 packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, HdrOverlayBrightness = 1);
 
-/// Packed by index like the types above; its seed is Low's place on the px ladder, not a literal.
-/// Packed as its percentage, so a Custom size round-trips; its seed is Medium's.
+/// Packed as its percentage, so any size round-trips; its seed is Medium's.
 impl Packed for SubtitleSize {
     const SEED: u16 = SubtitleSize::Medium.percent();
     fn to_bits(self) -> u16 { self.percent() }
     fn from_bits(b: u16) -> Self { SubtitleSize::from_percent(b) }
 }
 
+/// Packed by its place on the px ladder; its seed is Low's place, not a literal.
 impl Packed for SubtitlePosition {
     const SEED: u16 = SubtitlePosition::LOW.index() as u16;
     fn to_bits(self) -> u16 { u16::from(self.index()) }
@@ -1056,10 +1056,6 @@ pub fn select_subtitle_position(position: SubtitlePosition, reply: Option<Sender
 
 pub fn subtitle_font() -> SubtitleFont { SubtitleFontPref::live() }
 pub fn restore_subtitle_font(font: SubtitleFont) { restore_live::<SubtitleFontPref>(font) }
-/// [`select_subtitle_size`] for the text subtitles' typeface.
-pub fn select_subtitle_font(font: SubtitleFont, reply: Option<Sender<bool>>) {
-    choose::<SubtitleFontPref>(font, How::Optimistic(reply));
-}
 
 pub fn hdr_overlay_brightness() -> HdrOverlayBrightness { HdrOverlayBrightnessPref::live() }
 pub fn restore_hdr_overlay_brightness(brightness: HdrOverlayBrightness) {

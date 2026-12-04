@@ -5598,6 +5598,40 @@ mod language_page_tests {
         menu.menu.form().table.sections.iter().flat_map(|s| &s.rows).nth(i).unwrap()
     }
 
+    /// A pop reinstates the scroll the root was left at, not the top: forty English tracks push the
+    /// Other languages row below the fold.
+    #[test]
+    fn pop_restores_the_scroll_the_root_was_left_at() {
+        let _g = plx_base::testlock::serial();
+        let mut subs: Vec<_> = (0..40).map(|i| stream(999 + i, i, "English", "eng", &format!("Track {i}"))).collect();
+        subs.push(stream(2000, 40, "French", "fra", ""));
+        let (mut menu, ps, store) = open(subs);
+        focus_id(&mut menu, TrackRow::OpenOther);
+        for _ in 0..240 {
+            menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, store.view());
+        }
+        let left_at = menu.menu.form().table.scroll_pos();
+        assert!(left_at > 0.0, "the premise: 40 tracks push Other languages below the fold ({left_at})");
+        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+        assert!(menu.menu.form().table.scroll_pos() < left_at, "a page starts at its top");
+        assert!(menu.pop(&ps, store.view()));
+        assert_eq!(menu.menu.form().table.scroll_pos(), left_at);
+        assert_eq!(menu.selected_id(), Some(TrackRow::OpenOther));
+        teardown(&ps);
+    }
+
+    /// The title band is a pointer-only stop: its key is recognised, no row of a pushed page owns it.
+    #[test]
+    fn the_title_key_is_the_bands_and_no_rows() {
+        let _g = plx_base::testlock::serial();
+        let (mut menu, ps, store) = open(subs());
+        focus_id(&mut menu, TrackRow::OpenOther);
+        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+        assert!(plx_ui::page_stack::is_title_key(plx_ui::page_stack::TITLE_KEY));
+        assert!(menu.keys().iter().all(|k| !plx_ui::page_stack::is_title_key(*k)));
+        teardown(&ps);
+    }
+
     /// OK on the root's Other languages row opens the page A-Z (a single-track language is a pick
     /// row, French a drill-in reading its track count); OK on French opens its page, ranked; LEFT
     /// pops each back onto the row that opened it, by id, and the title follows the page.

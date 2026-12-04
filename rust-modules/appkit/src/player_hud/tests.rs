@@ -1513,6 +1513,23 @@ fn image_sub_lift_follows_the_band() {
     assert!(close(hud_lift([above].into_iter(), true, band), 770.0 - band.ceil_y));
 }
 
+/// **A size above Huge is held on the screen at the bound**, not inside `SAFE`: the style page reaches
+/// `SubtitleSize::MAX_PCT` (200 %), which `min_controls_top_y` deliberately does not promise (it follows the
+/// named sizes, so a HUD package's bound does not move with the style page's range). The bespoke draw's
+/// block top and the bitmap lift's top both stay at or below the screen's top edge.
+#[test]
+fn a_size_above_huge_stays_on_screen_at_the_bound() {
+    use plx_plex::plex::session::{SubtitlePosition, SubtitleSize};
+    let band = HudBand::from_controls_top(min_controls_top_y());
+    let (size, position) = (SubtitleSize::from_percent(SubtitleSize::MAX_PCT), SubtitlePosition::HIGH);
+    let (scale, baseline, floor) = caption_geometry_for(size, position, true, band);
+    assert!(caption_layout(CAPTION_ANCHOR_LINES, scale, baseline, floor).top >= 0.0, "the drawn block is on the screen");
+    let height = CAPTION_ANCHOR_LINES as f32 * CAPTION_LINE_PITCH * size_scale(size);
+    let bottom = SUB_BASE_Y - position_lift(position);
+    let block = Rect::new(300.0, bottom - height, 1320.0, height);
+    assert!(block.y - hud_lift([block].into_iter(), true, band) >= 0.0, "the lifted bitmap is on the screen");
+}
+
 /// **`min_controls_top_y`**: the highest row top for which the largest block (three lines at the
 /// largest size, the highest position) is still inside `SAFE`. The number is computed, not
 /// estimated: 54 (SAFE top) + 3 x 48 x 1.8 (block) + 320 (position) + 12 (clearance) = 645.2, up

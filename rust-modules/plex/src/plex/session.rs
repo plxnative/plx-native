@@ -1089,7 +1089,7 @@ pub enum SubtitleFont {
 }
 
 impl SubtitleFont {
-    /// Every face, in the order the pickers list them.
+    /// Every face, in the order the subtitle style page's Font tab steps through them.
     pub const LADDER: [SubtitleFont; 5] = [
         SubtitleFont::Inter,
         SubtitleFont::LgDisplay,
@@ -1098,8 +1098,8 @@ impl SubtitleFont {
         SubtitleFont::Arimo,
     ];
 
-    /// An in-memory index back to a face — out of range is `Inter`, never a neighbouring face, for
-    /// the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
+    /// An in-memory index back to a face (the live cell packs it): out of range is `Inter`, never a
+    /// neighbouring face, for the reason [`SubtitleTone::from_index`] gives.
     pub fn from_index(i: u8) -> SubtitleFont {
         Self::LADDER.get(i as usize).copied().unwrap_or_default()
     }
@@ -1126,8 +1126,8 @@ impl Default for SubtitleSize {
 
 #[allow(non_upper_case_globals)]
 impl SubtitleSize {
-    /// The five named sizes the pickers list, as percentages of the Medium face; the scales every
-    /// build before the Custom size drew them at (`media::player::text_style::size_scale`).
+    /// The five named sizes earlier builds offered, as percentages of the Medium face; the scales
+    /// those builds drew them at (`media::player::text_style::size_scale`). Stored values keep their names.
     pub const Small: SubtitleSize = SubtitleSize(78);
     pub const Medium: SubtitleSize = SubtitleSize(100);
     pub const Large: SubtitleSize = SubtitleSize(125);
@@ -1138,13 +1138,13 @@ impl SubtitleSize {
     /// (both are parsed softly), never a failed load.
     pub const Huge: SubtitleSize = SubtitleSize(180);
 
-    /// The smallest and largest Custom size, and one Up/Down step of the subtitle style page.
+    /// The smallest and largest size, and one Up/Down step of the subtitle style page.
     pub const MIN_PCT: u16 = 50;
     pub const MAX_PCT: u16 = 200;
     pub const STEP_PCT: u16 = 5;
 
-    /// The named sizes, smallest first — the order the pickers list them in. Any other percentage
-    /// is a Custom size, set on Settings' subtitle style page.
+    /// The named sizes, smallest first. Any other percentage in range is a size set on Settings'
+    /// subtitle style page.
     pub const LADDER: [SubtitleSize; 5] = [
         SubtitleSize::Small,
         SubtitleSize::Medium,
@@ -1162,11 +1162,6 @@ impl SubtitleSize {
     /// The size as a percentage of the Medium face.
     pub const fn percent(self) -> u16 {
         self.0
-    }
-
-    /// Is this one of the named sizes, rather than a Custom one?
-    pub fn is_preset(self) -> bool {
-        Self::LADDER.contains(&self)
     }
 
     /// The size `steps` [`Self::STEP_PCT`] larger (smaller, for a negative count), clamped.
@@ -1238,7 +1233,7 @@ impl<'de> Deserialize<'de> for SubtitleSize {
 
 /// The persisted subtitle vertical placement: the gap, in logical px of the 1920x1080 canvas,
 /// between the bottom of the screen and the bottom of the caption block — one per profile, like
-/// [`SubtitleTone`]. The picker offers every [`Self::STEP_PX`] from [`Self::MIN_PX`] to
+/// [`SubtitleTone`]. The subtitle style page offers every [`Self::STEP_PX`] from [`Self::MIN_PX`] to
 /// [`Self::MAX_PX`], so a caption can sit below the old Low rung, right at the frame's bottom edge,
 /// as well as anywhere above it. Absence is [`Self::LOW`] (100 px), where every build before this
 /// preference drew the caption (`media::player::text_style`'s fixed `SUB_BASE_Y` baseline,
@@ -1257,10 +1252,10 @@ impl Default for SubtitlePosition {
 }
 
 impl SubtitlePosition {
-    /// The lowest gap the picker offers: the caption's last line box ends this far above the
+    /// The lowest gap the subtitle style page offers: the caption's last line box ends this far above the
     /// bottom of the screen.
     pub const MIN_PX: u16 = 10;
-    /// The highest gap the picker offers: the old High rung.
+    /// The highest gap the subtitle style page offers: the old High rung.
     pub const MAX_PX: u16 = 420;
     /// The distance between two neighbouring rungs.
     pub const STEP_PX: u16 = 10;
@@ -1270,15 +1265,6 @@ impl SubtitlePosition {
     pub const LOW: SubtitlePosition = SubtitlePosition(100);
     pub const MIDDLE: SubtitlePosition = SubtitlePosition(260);
     pub const HIGH: SubtitlePosition = SubtitlePosition(420);
-
-    /// The named placements the pickers list (Settings and the player's Style menu), lowest first.
-    /// Any other gap on the ladder is a Custom placement, set on Settings' subtitle style page.
-    pub const PRESETS: [SubtitlePosition; 3] = [Self::LOW, Self::MIDDLE, Self::HIGH];
-
-    /// Is this one of the [`Self::PRESETS`], rather than a Custom gap?
-    pub fn is_preset(self) -> bool {
-        Self::PRESETS.contains(&self)
-    }
 
     /// The rung `steps` [`Self::STEP_PX`] above this one (below, for a negative count), clamped to
     /// the ladder.
@@ -1290,7 +1276,7 @@ impl SubtitlePosition {
     /// How many rungs the ladder has.
     pub const RUNGS: usize = ((Self::MAX_PX - Self::MIN_PX) / Self::STEP_PX + 1) as usize;
 
-    /// Every rung, lowest first — the order the picker lists them in.
+    /// Every rung, lowest first — the order the subtitle style page steps through them.
     pub const LADDER: [SubtitlePosition; Self::RUNGS] = {
         let mut ladder = [SubtitlePosition(Self::MIN_PX); Self::RUNGS];
         let mut i = 0;

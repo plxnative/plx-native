@@ -1307,12 +1307,12 @@ ICONS     = $(if $(filter stable,$(FLAVOR)),pkg/icon.png pkg/largeIcon.png,$(ICO
 # a Cloud Test Lab set has no ssh and the package is the only channel into it. GITIGNORED, 0600,
 # and in `.claude/hooks/outbound-guard.py`'s PRIVATE_FILES — it carries a live credential.
 LAB_FILES = $(if $(LAB),pkg/lab.json,)
-# The sample pictures of Settings' subtitle calibration page (`screens::preferences::placement`), read
+# The sample pictures of Settings' Subtitle style page (`screens::preferences::subtitle_style`), read
 # from the install directory by the image source (`tex::BUNDLED_PREFIX`). Stills from Blender Foundation
 # films, CC BY 3.0 (THIRD-PARTY-NOTICES.md).
 SUBTITLE_SAMPLES = pkg/subsample-16x9.jpg pkg/subsample-185.jpg pkg/subsample-200.jpg \
             pkg/subsample-239.jpg pkg/subsample-4x3.jpg
-# The alternative subtitle typefaces (Settings > Audio & Subtitles > Subtitle font), SIL OFL 1.1, with
+# The alternative subtitle typefaces (the Font tab of Settings > Audio & Subtitles > Subtitle style), SIL OFL 1.1, with
 # their licences in one file. `media::player::text_style::FontFace` names them.
 SUBTITLE_FONTS = pkg/subfont-atkinson-bold.ttf pkg/subfont-opensans-bold.ttf pkg/subfont-arimo-bold.ttf \
             pkg/OFL-subtitle-fonts.txt
@@ -2588,7 +2588,7 @@ check-ass: $(LIBASS_HOST_STAGED)
 	# The same library's UI text surface (ABI 4): Arabic and Hebrew runs, gfx/src/rtl.rs.
 	cd rust-modules && CARGO_INCREMENTAL=0 PLXNATIVE_APP_DIR="$(CURDIR)/pkg" PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_TOOLCHAIN) test --lib -p plx_gfx rtl:: -- --include-ignored
-	# The subtitle calibration preview's face runs, through the same surface (gfx/src/caption_run.rs).
+	# The subtitle style page's face preview runs, through the same surface (gfx/src/caption_run.rs).
 	cd rust-modules && CARGO_INCREMENTAL=0 PLXNATIVE_APP_DIR="$(CURDIR)/pkg" PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_TOOLCHAIN) test --lib -p plx_gfx caption_run:: -- --include-ignored
 

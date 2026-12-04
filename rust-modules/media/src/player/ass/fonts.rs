@@ -16,9 +16,11 @@
 //! both Inter faces go in before every Noto face: Latin, digits and punctuation can never be drawn
 //! by a Noto face. The Noto faces follow in manifest order.
 //!
-//! **Read at create.** The files are read from disk each time a renderer is created, handed to
-//! libass (`ass_add_font` copies the bytes) and dropped. Nothing here is a process-lifetime copy:
-//! the resident cost is libass's one copy per live renderer.
+//! **Read at create.** The bundled set is read from disk each time a renderer is created, handed to
+//! libass (`ass_add_font` copies the bytes) and dropped: its resident cost is libass's one copy per
+//! live renderer. The one exception is the viewer's typeface pick ([`choice`]): read once per process
+//! and lent to libass by reference (`plx_ass_add_font_borrowed`), so a ~13 MB system face is resident
+//! once, and outlives every renderer that borrows it.
 
 use super::Fault;
 use crate::player::text_style::{FaceFiles, FontFace};

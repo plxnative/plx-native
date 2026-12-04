@@ -14,7 +14,7 @@ and Right travel the tabs and Up and Down change the focused one, and the sample
 10 px steps (the old Low, Middle and High read as 100, 260 and 420); **Size** is a percentage of the
 normal face, 50 to 200 % in 5 % steps (the old Small to Huge read as 78 to 180 %); **Font** is Inter (the
 default), the television's own LG Display, or one of three free fonts shipped with the app (Atkinson
-Hyperlegible, Open Sans, Arimo; `THIRD-PARTY-NOTICES.md` 2.3a), letters a font lacks drawn in Inter. OK
+Hyperlegible, Open Sans, Arimo; `THIRD-PARTY-NOTICES.md` 2.3), letters a font lacks drawn in Inter. OK
 saves every setting the page changed, Back leaves without saving. **Subtitle color** is White (the
 default, the look of every earlier build), Yellow (a bright yellow for readability) or one of five grays
 that only dim the caption for HDR. A color

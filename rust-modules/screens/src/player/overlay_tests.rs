@@ -1049,6 +1049,56 @@ fn the_pointer_is_held_while_a_page_slides_and_released_at_rest() {
     assert_eq!(title.rect, title.rest_rect, "at rest the stop IS its layout");
 }
 
+/// **The replay canon includes the page path, each opener and the selected key**: a pushed page is not
+/// the root, moving the selection moves the hash, a pop returns to the page's own recorded state, and the
+/// same depth reached through a different opener is a different state.
+#[test]
+fn the_replay_canon_includes_the_page_path_and_return_ids() {
+    use plx_machine::machine::{Canon, LogicalState};
+    let _g = plx_base::testlock::serial();
+    let ps = plx_media::route::PlaybackSession::IDLE;
+    let stream = |id: i64, lang: &str, code: &str, title: &str| plx_data::metadata::Stream {
+        id, index: id, lang: lang.into(), lang_code: code.into(), codec: "srt".into(), title: title.into(), ..Default::default()
+    };
+    // French and German, two tracks each: two language drill-ins on the Other languages page
+    assert!(test_store().run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(english_audio_with_subs(&ps, vec![
+        stream(1, "French", "fra", ""), stream(2, "French", "fra", "SDH"),
+        stream(3, "German", "deu", ""), stream(4, "German", "deu", "SDH"),
+    ])))));
+    let fp = |page: &PlayerOverlayScreen| {
+        let mut c = Canon::new();
+        page.write(&mut c);
+        c.finish()
+    };
+    let drill_ins = |page: &PlayerOverlayScreen| {
+        let Panel::Tracks(menu) = page.panel() else { panic!("Tracks panel") };
+        menu.ids().into_iter().filter(|id| matches!(id, TrackRow::OpenLang(_))).collect::<Vec<_>>()
+    };
+    let mut page = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    let root = fp(&page);
+    assert_eq!(root, fp(&PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 })));
+    open_row(&mut page, TrackRow::OpenOther);
+    let other = fp(&page);
+    assert_ne!(other, root, "a pushed page is not the root");
+    let langs = drill_ins(&page);
+    assert_eq!(langs.len(), 2, "French and German drill in: {langs:?}");
+    open_row(&mut page, langs[0]);
+    let french = fp(&page);
+    let Panel::Tracks(menu) = page.panel() else { panic!("Tracks panel") };
+    let second = menu.ids()[1];
+    deliver(&mut page, ScreenEvent::FocusMoved { from: None, to: FocusKey { entry: ENTRY, elem: second.key().0 }, by: By::Dir });
+    assert_ne!(fp(&page), french, "the selected key is in the canon");
+    press(&mut page, 0, WCODE_BACK, Edge::Down);
+    assert_eq!(fp(&page), other, "popping returns to the Other languages page's own state");
+
+    // the same depth reached through a different opener is a different state
+    let mut through_german = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    open_row(&mut through_german, TrackRow::OpenOther);
+    open_row(&mut through_german, langs[1]);
+    open_row(&mut page, langs[0]);
+    assert_ne!(fp(&through_german), fp(&page));
+}
+
 /// **OK on the dim Timing row while subtitles are Off is inert — it neither opens the capsule
 /// nor closes the panel.** The row reads "nothing to time"; an OK that silently dismissed the
 /// panel would throw away the viewer's place for no effect at all.
