@@ -1409,6 +1409,19 @@ fn page_ask_fires_after_early_lookahead_want_was_rejected_before_reaching_edge()
     assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After), "reaching trailing edge must emit PageEdge::After");
 }
 
+#[test]
+fn page_ask_after_landing_does_not_immediately_repeat_on_the_next_frame() {
+    let mut r = settled::<Shelf>(30);
+    r.src.more = true;
+    r.land_focus(129, By::Dir);
+    // Clock is well past the first rung (250 ms) when a landing settles the flight.
+    r.ms = 4800;
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    r.src.epoch += 1;
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After), "landing re-arms at once");
+    assert_eq!(page_frame(&mut r, 0, true), None, "the very next frame (+16 ms) must not repeat prematurely");
+}
+
 // ---- the loading edge: placeholders where the list goes on ------------------------------------
 
 /// How many skeleton cards the shelf paints that are not real cards: every card draws through the

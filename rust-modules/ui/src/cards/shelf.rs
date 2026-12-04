@@ -383,8 +383,8 @@ impl Shelf {
     ) -> Option<CardEvent<H::Elem>> {
         match ev {
             ScreenEvent::Tick(t) => {
-                self.paging.tick(t.ms);
                 self.paging.observe_landing(src.page_epoch());
+                self.paging.tick(t.ms);
                 self.tick(t.dt(), cx, src, held);
                 if self.landing.held(cx.page_image) {
                     // a landing waits under a held page image: a frame must follow its release

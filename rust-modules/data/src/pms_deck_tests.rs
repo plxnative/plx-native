@@ -391,7 +391,8 @@ fn a_two_server_deck_reads_through_the_workers_to_its_end_and_back() {
 
 /// Every landing of a deck read publishes and advances the merged Continue Watching row's landing
 /// epoch (`HubRef::epoch`), including a move where a failing server left the deck to move without
-/// it, so [`ShelfPaging`](plx_ui::cards::Shelf) settles its flight on terminal or offset-0 landings.
+/// it, so `plx_ui::cards::Shelf`'s paging state (`CardSource::page_epoch`) settles its flight on
+/// terminal or offset-0 landings.
 #[test]
 fn every_landing_of_a_deck_read_publishes_and_advances_the_deck_epoch() {
     let _guard = plx_base::testlock::serial();

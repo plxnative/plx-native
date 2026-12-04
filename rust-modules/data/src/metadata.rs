@@ -1363,8 +1363,9 @@ pub struct RelatedTail {
     /// held stay the head and one window.
     #[serde(default, skip_serializing_if = "crate::stores::paging::RowState::is_default")]
     pub row: crate::stores::paging::RowState,
-    /// Monotonic count of landed tail pages (`pump_related_pages`), so [`ShelfPaging`](plx_ui::cards::Shelf)
-    /// settles its flight even on terminal (`more = false`) or `offset = 0` landings.
+    /// Monotonic count of landed tail pages (`pump_related_pages`), so `plx_ui::cards::Shelf`'s
+    /// paging state (`CardSource::page_epoch`) settles its flight even on terminal (`more = false`)
+    /// or `offset = 0` landings.
     #[serde(skip)]
     pub epoch: u32,
 }
