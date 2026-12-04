@@ -1884,7 +1884,9 @@ impl HomeScreen {
         // rest when they wake rather than being adopted whole.
         let dormant = self.snap.pos <= 0.5;
         let mut shelves = std::mem::take(&mut self.grid.shelves);
-        let mut on_screen: Option<(usize, usize)> = focused.map(|(row, _)| (row, row));
+        let mut on_screen: Option<(usize, usize)> = focused
+            .and_then(|(row, _)| view.catalog_hub_index(row))
+            .map(|row| (row, row));
         for (row, shelf) in shelves.iter_mut().enumerate() {
             // the Continue Watching row stands in view on the hero's page: it is live there
             let asleep = dormant && !self.holds_page(row);
@@ -1893,7 +1895,11 @@ impl HomeScreen {
             let bottom = shelf.base_y() + self.row_style(row).h + shelf.under_band();
             let visible = !asleep && on_axis(top, bottom - top, SCR_H, 0.0);
             if visible {
-                on_screen = Some(on_screen.map_or((row, row), |(lo, hi)| (lo.min(row), hi.max(row))));
+                if let Some(catalog_row) = view.catalog_hub_index(row) {
+                    on_screen = Some(on_screen.map_or((catalog_row, catalog_row), |(lo, hi)| {
+                        (lo.min(catalog_row), hi.max(catalog_row))
+                    }));
+                }
             }
             let mut src = self.cards_with(cx, view, row);
             src.paging = visible && focused.is_some_and(|(r, col)|
@@ -1912,7 +1918,7 @@ impl HomeScreen {
             if let Some(edge) = shelf.page_ask(cx, &src, wanted, offset, visible) {
                 let before = edge == ui_cards::PageEdge::Before;
                 if let Some(cmd) = self.hub(view, row).and_then(|hub| hub_page_cmd(&hub,
-                    |sid, id, key| HubsCmd::Page { sid, id, key, before, seen: view.generation })) {
+                    |sid, id, key| HubsCmd::Page { sid, id, key, before, seen: view.catalog_generation() })) {
                     fx.push(Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(cmd))));
                 }
             }
@@ -1924,9 +1930,10 @@ impl HomeScreen {
         // The store holds cards for the rows in view and `HOLD_MARGIN` either side (`HoldBand` asks
         // for `HOLD_SLACK` more, once, so a scroll does not re-send the band on every row); the rest
         // keep a descriptor.
-        if !self.rows.is_empty() {
+        let catalog_len = view.catalog_hub_count();
+        if catalog_len > 0 {
             let (lo, hi) = on_screen.unwrap_or((0, 0));
-            if let Some(hold) = self.hold.next((lo, hi), self.rows.len()) {
+            if let Some(hold) = self.hold.next((lo, hi), catalog_len) {
                 fx.push(Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(HubsCmd::Hold { lo: hold.0, hi: hold.1 }))));
             }
         }
@@ -3763,7 +3770,9 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 Handled::Yes
             }
             ScreenEvent::StoreChanged(ord, _) if *ord == StoreId::Hubs.ord() || *ord == StoreId::LiveTv.ord() => {
-                for shelf in &mut self.grid.shelves { shelf.reset_page_requests(); }
+                if *ord == StoreId::Hubs.ord() {
+                    for shelf in &mut self.grid.shelves { shelf.reset_page_requests(); }
+                }
                 self.projected_generation = None;
                 self.sync_catalog(cx);
                 if self.rows.is_empty() {

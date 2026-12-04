@@ -823,7 +823,13 @@ impl HubsSnapshot {
     }
 
     pub fn view(&self) -> HubsView<'_> {
-        HubsView { data: &self.data, generation: self.generation, state: self.state, extra: None }
+        HubsView {
+            data: &self.data,
+            generation: self.generation,
+            catalog_generation: self.generation,
+            state: self.state,
+            extra: None,
+        }
     }
 }
 
@@ -833,6 +839,7 @@ impl HubsSnapshot {
 pub struct HubsView<'a> {
     data: &'a Arc<HomeCatalog>,
     pub generation: u32,
+    catalog_generation: u32,
     pub state: HubState,
     extra: Option<ExtraShelf<'a>>,
 }
@@ -896,19 +903,35 @@ impl<'a> HubsView<'a> {
         }
         self
     }
+    /// Generation of the underlying `HubsStore` catalog (`state.catalog_gen`), excluding any
+    /// borrowed `with_shelf` revisions mixed into `generation`. Use this for store-addressed
+    /// commands such as `HubsCmd::Page::seen`.
+    pub fn catalog_generation(self) -> u32 { self.catalog_generation }
+
+    /// Number of shelves owned by `HubsStore` itself, excluding any borrowed `with_shelf`.
+    pub fn catalog_hub_count(self) -> usize { self.data.hubs.len() }
+
+    /// Maps a view row index (`0..hub_count()`) to its index in `HubsStore`'s published catalog
+    /// (`0..catalog_hub_count()`), or `None` for a borrowed `with_shelf` row or out-of-bounds index.
+    pub fn catalog_hub_index(self, index: usize) -> Option<usize> {
+        let index = if let Some(extra) = self.extra {
+            if index == extra.at { return None; }
+            if index > extra.at { index - 1 } else { index }
+        } else { index };
+        (index < self.data.hubs.len()).then_some(index)
+    }
+
     pub fn hub_count(self) -> usize { self.data.hubs.len() + usize::from(self.extra.is_some()) }
     pub fn hero_count(self) -> usize { self.data.heroes.len() }
     pub fn hub(self, index: usize) -> Option<HubRef<'a>> {
-        let index = if let Some(extra) = self.extra {
-            if index == extra.at {
-                return Some(HubRef {
-                    identity: Some(HubIdentity::Identifier { sid: extra.items[0].sid, id: extra.id, key: "" }),
-                    title: extra.title, source: "", total: extra.items.len(), items: extra.items,
-                    offset: 0, more: false, epoch: extra.revision,
-                });
-            }
-            if index > extra.at { index - 1 } else { index }
-        } else { index };
+        if let Some(extra) = self.extra.filter(|extra| index == extra.at) {
+            return Some(HubRef {
+                identity: Some(HubIdentity::Identifier { sid: extra.items[0].sid, id: extra.id, key: "" }),
+                title: extra.title, source: "", total: extra.items.len(), items: extra.items,
+                offset: 0, more: false, epoch: extra.revision,
+            });
+        }
+        let index = self.catalog_hub_index(index)?;
         let row = self.data.hubs.get(index)?;
         let end = row.start.checked_add(row.len)?;
         Some(HubRef {

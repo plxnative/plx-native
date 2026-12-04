@@ -831,6 +831,38 @@ fn an_ask_computed_from_a_window_the_store_has_since_moved_is_refused() {
     plx_plex::plex::reset_servers_for_test();
 }
 
+#[test]
+fn regular_shelf_page_using_catalog_generation_succeeds_with_borrowed_shelf_revision() {
+    let _guard = plx_base::testlock::serial();
+    let mut owner = owner();
+    let cmd = |seen: u32| Some(crate::stores::hubs::HubsCmd::Page {
+        sid: sid(0),
+        id: "home.movies.recent".into(),
+        key: "/hubs/home/recentlyAdded?type=1".into(),
+        before: false,
+        seen,
+    });
+    let base = hubs_snapshot(&owner.state);
+    let view = base.view().with_shelf("live.tv.recent", "Recent channels", &[], 3);
+    assert_ne!(view.generation, view.catalog_generation());
+    assert_eq!(view.catalog_generation(), base.view().generation);
+
+    let mut launched = 0;
+    let _ = controlled_work(&mut owner.state, &owner.adapter, cmd(view.generation), 0.0, &mut |_| {
+        launched += 1;
+        true
+    });
+    assert_eq!(launched, 0, "the Live TV-shifted view generation is refused by the store guard");
+
+    let _ = controlled_work(&mut owner.state, &owner.adapter, cmd(view.catalog_generation()), 0.0, &mut |_| {
+        launched += 1;
+        true
+    });
+    assert_eq!(launched, 1, "the unshifted catalog generation launches the regular shelf page");
+    reset(&mut owner.state, &owner.adapter);
+    plx_plex::plex::reset_servers_for_test();
+}
+
 /// Reach survives the guard: every landing is met by an ask from the window it replaced (the worst
 /// frame order), the store refuses it, and the ask from the window that stands moves the row on, so
 /// the row still walks window by window to its end.

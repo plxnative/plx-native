@@ -1688,7 +1688,10 @@ impl Bridge<'_> {
     /// The catalog row Home's focus is on, when it is on a card of one (`None`: the billboard, a
     /// heading, the top bar or no Home mounted).
     pub(crate) fn home_focused_hub(&self, d: &Dispatcher<AppHost>) -> Option<usize> {
-        self.with_home(d, |home, cx, focus| home.grid_position::<AppHost>(focus, cx)).flatten().map(|(row, _)| row)
+        self.with_home(d, |home, cx, focus| {
+            let (row, _) = home.grid_position::<AppHost>(focus, cx)?;
+            <AppHost as HomeLike>::hubs(cx).catalog_hub_index(row)
+        }).flatten()
     }
 
     #[cfg(feature = "devtriggers")]

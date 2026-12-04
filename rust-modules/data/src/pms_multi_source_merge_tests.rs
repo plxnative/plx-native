@@ -992,6 +992,51 @@ fn livetv_borrowed_shelf_composes_at_bottom_by_default_and_does_not_change_heroe
     assert_ne!(empty.view().with_shelf("extra", "Independent", &[], 4).generation, empty.view().generation);
 }
 
+#[test]
+fn with_shelf_preserves_catalog_generation_and_maps_catalog_indices() {
+    let owned = built(0, &[(10, "cw1")], vec![shelf(0, "Recent", "home.movies.recent", &["r1"])]);
+    let (items, hubs, heroes) = merge(&[src(0, "", HubState::Ready, Some(owned))]);
+    let snapshot = HubsSnapshot {
+        data: Arc::new(HomeCatalog { items: items.clone(), hubs: hubs.clone(), heroes: heroes.clone(), live_tv_at: None }),
+        generation: 7,
+        state: HubState::Ready,
+    };
+    let tiles = vec![row(0, "external")];
+    let base = snapshot.view();
+    assert_eq!(base.catalog_generation(), 7);
+    assert_eq!(base.catalog_hub_count(), 2);
+    assert_eq!((base.catalog_hub_index(0), base.catalog_hub_index(1), base.catalog_hub_index(2)), (Some(0), Some(1), None));
+
+    // Bottom insertion shifts view.generation but leaves catalog_generation() and catalog row indices intact.
+    let bottom = base.with_shelf("extra", "Independent", &tiles, 3);
+    assert_eq!(bottom.generation, 10);
+    assert_eq!(bottom.catalog_generation(), 7);
+    assert_eq!((bottom.hub_count(), bottom.catalog_hub_count()), (3, 2));
+    assert_eq!((bottom.catalog_hub_index(0), bottom.catalog_hub_index(1), bottom.catalog_hub_index(2)), (Some(0), Some(1), None));
+
+    // Empty borrowed shelf with non-zero revision shifts view.generation without adding a row or shifting catalog_generation().
+    let empty_extra = base.with_shelf("extra", "Independent", &[], 4);
+    assert_eq!(empty_extra.generation, 11);
+    assert_eq!(empty_extra.catalog_generation(), 7);
+    assert_eq!((empty_extra.hub_count(), empty_extra.catalog_hub_count()), (2, 2));
+    assert_eq!((empty_extra.catalog_hub_index(0), empty_extra.catalog_hub_index(1), empty_extra.catalog_hub_index(2)), (Some(0), Some(1), None));
+
+    // Middle insertion at live_tv_at = Some(1) maps row 0 -> 0, row 1 -> None, row 2 -> 1.
+    let mid_snapshot = HubsSnapshot {
+        data: Arc::new(HomeCatalog { items, hubs, heroes, live_tv_at: Some(1) }),
+        generation: 7,
+        state: HubState::Ready,
+    };
+    let mid = mid_snapshot.view().with_shelf("extra", "Independent", &tiles, 3);
+    assert_eq!(mid.generation, 10);
+    assert_eq!(mid.catalog_generation(), 7);
+    assert_eq!((mid.hub_count(), mid.catalog_hub_count()), (3, 2));
+    assert_eq!(
+        (mid.catalog_hub_index(0), mid.catalog_hub_index(1), mid.catalog_hub_index(2), mid.catalog_hub_index(3)),
+        (Some(0), None, Some(1), None),
+    );
+}
+
 // ---- one tile per show across servers (#892) -------------------------------------------------------
 
 /// One card of a source's Continue Watching: an episode of `show` (None: a movie) with its own title.

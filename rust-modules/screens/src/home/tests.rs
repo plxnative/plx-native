@@ -5398,6 +5398,140 @@ fn the_screen_holds_the_rows_in_view_and_two_either_side_and_says_so_only_when_t
 }
 
 #[test]
+fn home_pages_regular_and_continue_watching_shelves_when_livetv_with_shelf_has_nonzero_revision() {
+    let _guard = plx_base::testlock::serial();
+    let emitted_pages = |out: &[Stamped<TestHost>]| -> Vec<HubsCmd> {
+        out.iter().filter_map(|fx| match &fx.fx {
+            Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(cmd @ HubsCmd::Page { .. }))) => Some(cmd.clone()),
+            _ => None,
+        }).collect()
+    };
+
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_recent_window_for_test(&mut state, &adapter, 0, 12, true);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let base_gen = snapshot.view().generation;
+
+    // Regular shelf with empty borrowed Live TV shelf and non-zero revision (exact production bug).
+    let view = snapshot.view().with_shelf("live.tv.recent", "Recent channels", &[], 3);
+    assert_ne!(view.generation, base_gen, "premise: Live TV revision shifts HubsView::generation");
+    let mut s = screen(view);
+    s.snap.pos = 1.0;
+    s.snap_target = 1.0;
+    s.layout_grid();
+    let focus = Some(FocusKey { entry: s.entry, elem: s.rows[0].elems[10] });
+    let (_, out, _) = step(&mut s, view, focus, &ScreenEvent::Tick(Tick { ms: 16, dt_us: 0 }));
+    let pages = emitted_pages(&out);
+    assert_eq!(pages.len(), 1, "trailing edge of regular shelf emits one page request");
+    let HubsCmd::Page { seen, .. } = pages[0] else { unreachable!() };
+    assert_eq!(seen, base_gen, "regular shelf page must send the store's catalog generation, not the Live TV-shifted view generation");
+
+    // Regular shelf with non-empty borrowed Live TV shelf and non-zero revision.
+    let tiles = vec![Arc::new(PmsMovie {
+        sid: plx_plex::plex::ServerId::from_raw(0),
+        rk: "ch1".into(),
+        title: "Ch 1".into(),
+        ..Default::default()
+    })];
+    let view = snapshot.view().with_shelf("live.tv.recent", "Recent channels", &tiles, 5);
+    let mut s = screen(view);
+    s.snap.pos = 1.0;
+    s.snap_target = 1.0;
+    s.layout_grid();
+    let focus = Some(FocusKey { entry: s.entry, elem: s.rows[0].elems[10] });
+    let (_, out, _) = step(&mut s, view, focus, &ScreenEvent::Tick(Tick { ms: 16, dt_us: 0 }));
+    let pages = emitted_pages(&out);
+    assert_eq!(pages.len(), 1);
+    let HubsCmd::Page { seen, .. } = pages[0] else { unreachable!() };
+    assert_eq!(seen, base_gen, "regular shelf page must ignore non-empty borrowed shelf revision too");
+
+    // Continue Watching end-to-end into controlled_work with a registered server 0.
+    plx_plex::plex::reset_servers_for_test();
+    let _sid = plx_plex::plex::register_for_test("own", "127.0.0.1", 32400, "synthetic", "t");
+    plx_data::pms::seed_continue_window_for_test(&mut state, &adapter, 12, true);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let base_gen = snapshot.view().generation;
+    let view = snapshot.view().with_shelf("live.tv.recent", "Recent channels", &[], 2);
+    assert_ne!(view.generation, base_gen);
+    let mut s = screen(view);
+    s.snap.pos = 1.0;
+    s.snap_target = 1.0;
+    s.layout_grid();
+    let focus = Some(FocusKey { entry: s.entry, elem: s.rows[0].elems[10] });
+    let (_, out, _) = step(&mut s, view, focus, &ScreenEvent::Tick(Tick { ms: 16, dt_us: 0 }));
+    let mut pages = emitted_pages(&out);
+    assert_eq!(pages.len(), 1);
+    let cmd = pages.remove(0);
+    let HubsCmd::Page { seen, .. } = cmd else { unreachable!() };
+    assert_eq!(seen, base_gen);
+    let mut launched = 0usize;
+    let _ = plx_data::pms::controlled_work(&mut state, &adapter, Some(cmd), 0.0, &mut |_| { launched += 1; true });
+    assert_eq!(launched, 1, "Continue Watching page request must pass the store's catalog_gen guard and launch");
+    let _ = plx_data::pms::run(&mut state, &adapter, HubsCmd::Reset);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+#[test]
+fn livetv_store_change_does_not_reset_pending_pms_shelf_page_request() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_recent_window_for_test(&mut state, &adapter, 0, 12, true);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let mut s = screen(snapshot.view());
+    s.snap.pos = 1.0;
+    s.snap_target = 1.0;
+    s.layout_grid();
+    let focus = Some(FocusKey { entry: s.entry, elem: s.rows[0].elems[10] });
+    let tick = |ms| ScreenEvent::Tick(Tick { ms, dt_us: 16_667 });
+    assert_eq!(page_requests(&step(&mut s, snapshot.view(), focus, &tick(0)).1), 1);
+    assert_eq!(page_requests(&step(&mut s, snapshot.view(), focus, &tick(17)).1), 0);
+    step(&mut s, snapshot.view(), focus, &ScreenEvent::StoreChanged(StoreId::LiveTv.ord(), 1));
+    assert_eq!(page_requests(&step(&mut s, snapshot.view(), focus, &tick(34)).1), 0,
+        "Live TV notice must not reset pending PMS shelf page requests");
+}
+
+#[test]
+fn hold_band_uses_catalog_row_indices_when_borrowed_shelf_is_present() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_grid_for_test(&mut state, &adapter, 60, 12);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let tiles = vec![Arc::new(PmsMovie {
+        sid: plx_plex::plex::ServerId::from_raw(0),
+        rk: "ch1".into(),
+        title: "Ch 1".into(),
+        ..Default::default()
+    })];
+    let view = snapshot.view().with_shelf("live.tv.recent", "Recent channels", &tiles, 2);
+    let mut s = screen(view);
+    assert_eq!(s.rows.len(), 61);
+    s.snap.pos = 1.0;
+    s.snap_target = 1.0;
+    s.grid.scroll_y.pos = 20_000.0;
+    s.grid.scroll_target = 20_000.0;
+    s.layout_grid();
+    let focus = Some(FocusKey { entry: s.entry, elem: s.rows[59].elems[0] });
+    let tick = ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_667 });
+    let got = holds(&step(&mut s, view, focus, &tick).1);
+    assert_eq!(got.len(), 1, "bottom scroll must emit a Hold band: {got:?}");
+    assert_eq!(got[0].1, 59, "Hold hi must use catalog row indices (0..59), excluding the borrowed Live TV shelf: {got:?}");
+
+    // When only a borrowed Live TV shelf is present (0 catalog rows), no HubsCmd::Hold should be emitted.
+    let empty = plx_data::pms::HubsSnapshot::empty_for_test();
+    let view = empty.view().with_shelf("live.tv.recent", "Recent channels", &tiles, 2);
+    let mut s = screen(view);
+    s.snap.pos = 1.0;
+    s.snap_target = 1.0;
+    s.layout_grid();
+    let focus = Some(FocusKey { entry: s.entry, elem: s.rows[0].elems[0] });
+    assert!(holds(&step(&mut s, view, focus, &tick).1).is_empty(),
+        "a Home with only a borrowed Live TV shelf must not emit HubsCmd::Hold");
+}
+
+#[test]
 fn a_focus_on_a_placeholder_keeps_its_row_column_and_cell_when_the_cards_land() {
     let _guard = plx_base::testlock::serial();
     let (rows, items, row, col) = (40, 12, 20, 5);

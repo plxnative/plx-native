@@ -9,7 +9,7 @@ pub enum HubsCmd {
     /// A refetch is owed (a view-state write landed, a profile settled).
     RefetchHubs,
     /// Move one row's window a page. `seen` is the catalog generation of the view the ask was
-    /// computed from (`HubsView::generation`): a frame captures its views before that frame's
+    /// computed from (`HubsView::catalog_generation`): a frame captures its views before that frame's
     /// landings are delivered, so a tick can ask from a window the store has already moved, and
     /// such an ask is refused. The publication it missed re-arms the row, which asks again from
     /// the window that stands if the ask is still due.
@@ -36,7 +36,7 @@ pub enum HubsCmd {
     RefetchSourceQuiet { sid: plx_plex::plex::ServerId },
     /// Sent every frame by the application: may what is staged land now? Nothing staged does
     /// nothing. `home_top_visible` is "Home is the page the person is looking at"; `focused_hub`
-    /// is the catalog row (the index `HubsView::hub` takes) the focus is in, if it is in a row;
+    /// is the catalog row (from `HubsView::catalog_hub_index`) the focus is in, if it is in a row;
     /// `press_live` is "a press is armed", which holds the Continue Watching rows only. While Home is hidden the staged answer lands at once.
     /// While it is visible it lands only if nothing the person can see or is pointing at moves:
     /// no row added, removed or reordered, and every row that changed is outside the held window
