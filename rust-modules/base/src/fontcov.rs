@@ -536,8 +536,21 @@ pub mod advances {
 
         /// `s` at pixel size `size`, one whole-pixel advance per character (see the item doc).
         pub fn width(&self, s: &str, size: i32) -> f32 {
-            let notdef = self.notdef();
-            s.chars().map(|ch| self.px(self.units(ch).unwrap_or(notdef), size)).sum()
+            self.width_with(s, size, None)
+        }
+
+        /// The same sum with the renderer's fallback rule: a character this face lacks is priced
+        /// with `fallback` when it carries it, and with `.notdef` otherwise. Inter has no Han
+        /// glyph, so measuring Chinese from Inter alone would price it at half its real width.
+        pub fn width_with(&self, s: &str, size: i32, fallback: Option<&Face>) -> f32 {
+            s.chars()
+                .map(|ch| match self.units(ch) {
+                    Some(units) => self.px(units, size),
+                    None => fallback
+                        .and_then(|face| face.units(ch).map(|units| face.px(units, size)))
+                        .unwrap_or_else(|| self.px(self.notdef(), size)),
+                })
+                .sum()
         }
 
         /// The `.notdef` advance, what the face draws for a character it lacks.
@@ -564,17 +577,7 @@ pub mod advances {
     /// the base face prices Chinese at roughly half its real width.
     #[cfg(any(test, feature = "test-support"))]
     pub fn shipped_width(s: &str, size: i32, bold: bool) -> f32 {
-        let base = shipped(bold);
-        let cjk = shipped_cjk();
-        s.chars()
-            .map(|ch| match base.units(ch) {
-                Some(units) => base.px(units, size),
-                None => cjk
-                    .units(ch)
-                    .map(|units| cjk.px(units, size))
-                    .unwrap_or_else(|| base.px(base.notdef(), size)),
-            })
-            .sum()
+        shipped(bold).width_with(s, size, Some(shipped_cjk()))
     }
 
     /// The CJK fallback face (`appfont-cjk.ttf`), parsed once for the test binary.
@@ -597,12 +600,20 @@ pub mod advances {
     pub struct WholePixelMeasure {
         regular: Face,
         bold: Face,
+        cjk: Option<Face>,
     }
 
     impl WholePixelMeasure {
         /// The model over `regular` (`appfont.ttf`) and `bold` (`appfont-bold.ttf`).
         pub fn new(regular: Face, bold: Face) -> WholePixelMeasure {
-            WholePixelMeasure { regular, bold }
+            WholePixelMeasure { regular, bold, cjk: None }
+        }
+
+        /// Attach the renderer's CJK fallback (`appfont-cjk.ttf`). `None` is a host with no
+        /// bundled face; the measurement is then the base faces' own, as before.
+        pub fn with_cjk(mut self, cjk: Option<Face>) -> Self {
+            self.cjk = cjk;
+            self
         }
 
         /// The face a text of weight `bold` is measured with.
@@ -612,6 +623,11 @@ pub mod advances {
             } else {
                 &self.regular
             }
+        }
+
+        /// `s` at pixel size `size`, with the CJK fallback the renderer uses for a Han character.
+        pub fn text_width(&self, s: &str, size: i32, bold: bool) -> f32 {
+            self.face(bold).width_with(s, size, self.cjk.as_ref())
         }
     }
 
@@ -669,6 +685,25 @@ mod tests {
         let four_latin = advances::shipped_width("abcd", 40, false);
         assert!(han > four_latin, "Han {han} should be wider than four narrow Latin letters {four_latin}");
         assert!(han >= 4.0 * 36.0, "a Han character is a full-width 40px glyph at size 40: {han}");
+    }
+
+    /// The CLI/player price model must agree with the host test measure: same base faces, same
+    /// fallback, so a Chinese HUD costs the same on both sides of the lint.
+    #[test]
+    fn the_price_model_uses_the_same_cjk_fallback() {
+        let read = |name: &str| {
+            let p = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg")).join(name);
+            let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            advances::Face::parse(&bytes).unwrap_or_else(|| panic!("{name}: unreadable metrics tables"))
+        };
+        let model = advances::WholePixelMeasure::new(read("appfont.ttf"), read("appfont-bold.ttf"))
+            .with_cjk(Some(read("appfont-cjk.ttf")));
+        for text in ["流浪地球", "The Wandering Earth 流浪地球", "Resume playback"] {
+            for bold in [false, true] {
+                assert_eq!(model.text_width(text, 40, bold), advances::shipped_width(text, 40, bold),
+                    "{text:?} bold={bold}");
+            }
+        }
     }
 
     // --- the declared set ------------------------------------------------------------------------

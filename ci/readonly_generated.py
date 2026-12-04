@@ -13,7 +13,7 @@ import re
 from readonly_dependencies import _local_sha, _sha, _json, _manifest_paths, _configs, _workspace_hashes, WORKSPACE_HASHING
 
 CERTIFICATE_PATH = Path(__file__).with_name('proofs') / 'platform-generated-enums.json'
-CERTIFICATE_SHA256 = '2f698001bd47e9100d71f464115659578415acbc726aa0b203478c2666501929'
+CERTIFICATE_SHA256 = '3f3f931ec66d3d2a1aa6f1d22647f607510f59231ccdd9c12af7cc67a7743849'
 SOURCES = ['os/Cargo.toml', 'os/src/lib.rs', 'os/src/i18n/mod.rs',
            'os/build.rs', 'os/build_support/catalog.rs', 'build_support/install_identities.rs',
            'machine/src/lib.rs', 'machine/src/machine.rs']
@@ -29,7 +29,7 @@ MACHINE_SOURCES = ['571415d64a9885248f852b402153feedd4660acbe03606e4796c59659726
                    'ff378a339f0b4934a4934ab25aa4965a51a27f38d053fe19c1abb382b690ee45',
                    '1fafb56dcc9f423d7c00fd989a3f11bd21022d64d62d8f71f70e3eb97f6b4975',
                    '8f46da48c81057c28aa19524d80a585e5aa136bcdd841a1a5359a9f576bbf7b5',
-                   '2d068742a4d21b0262399d844229f7721f5dfde95cac860a8966dc6c11f43ab4']
+                   'ee11bfb26be1bfbfb431f3c399964f8988a1abd8910dc25e5e9867051d4e800c']
 MACHINE_LIB_SOURCES = ['105afdbb05fb762e6752cef260b6d928b1d828993350aaa71651f96cee0c3188',
                        'c35d39ae620b5607e7035222ab1023799adaf091d6a4f737a847dd70b26c1b36']
 
