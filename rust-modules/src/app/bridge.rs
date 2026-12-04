@@ -867,6 +867,7 @@ impl BridgeRetained {
                 None => plx_data::livetv::RecentSeat::Unseated,
                 Some(user) => plx_data::livetv::RecentSeat::Seated(plx_media::route::recall_all::<RecentChannelEntry>(user)),
             },
+            seeded: &[],
         }
     }
 

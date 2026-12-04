@@ -6,7 +6,10 @@ fn keys(n: u16) -> ClientKeys {
     ClientKeys::from_keys((0..n).map(|n| (sid(n), ClientKey { instance: n as u32 + 1, token: 1, grant: 1 })))
 }
 fn input(keys: &ClientKeys, now: i64) -> LiveTvInput<'_> {
-    LiveTvInput { keys, now: Some(now), recent: RecentSeat::Unseated }
+    LiveTvInput { keys, now: Some(now), recent: RecentSeat::Unseated, seeded: &[] }
+}
+fn input_seeded<'a>(keys: &'a ClientKeys, now: i64, seeded: &'a [(ServerId, u32)]) -> LiveTvInput<'a> {
+    LiveTvInput { keys, now: Some(now), recent: RecentSeat::Unseated, seeded }
 }
 fn pump(stores: &mut Stores, keys: &ClientKeys, now: i64) -> bool { stores.livetv_pump(&input(keys, now)) }
 fn run(stores: &mut Stores, cmd: LiveTvCmd, keys: &ClientKeys, now: i64) -> bool { stores.livetv_run(cmd, &input(keys, now)) }
@@ -785,4 +788,94 @@ fn livetv_a_grant_move_or_a_removed_slot_still_drops_the_lineup() {
     ready_lineup(&mut stores, &keyed(1, 1, 1));
     pump(&mut stores, &ClientKeys::default(), 101);
     assert!(stores.livetv_view().channels.is_empty(), "a removed server has no lineup");
+}
+
+// ---- Frame-0 LiveTvPresence seeding, multi-server presence, and definitive clears ----
+
+#[test]
+fn livetv_seeded_presence_shows_immediately_on_frame_zero_while_discover_still_fires() {
+    let mut stores = Stores::default();
+    let k = keyed(1, 1, 1);
+    let seed = [(sid(0), 12)];
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)), "seeding Frame 0 publishes presence change");
+    let view = stores.livetv_view();
+    assert!(view.channels.is_empty(), "seed does not fabricate playable channels");
+    assert_eq!(view.status, LiveTvStatus::Loading);
+    assert_eq!(view.presence_channels(), 12, "presence reports seeded channels on Frame 0");
+    assert_eq!(view.presence_single_server(), Some(sid(0)));
+    assert!(view.definitive_presence().is_empty(), "seeded is NOT definitive");
+
+    // Rule Zero: Discover job still fired in background!
+    let (job, port) = take(&mut stores);
+    assert!(matches!(job.req.work, Work::Discover));
+
+    // A transient failure does not drop the seeded presence.
+    finish_with(&port, job.addr, job.req, |_| None);
+    stores.livetv_pump(&input_seeded(&k, 100, &seed));
+    let view = stores.livetv_view();
+    assert_eq!(view.presence_channels(), 12);
+    assert_eq!(view.presence_single_server(), Some(sid(0)));
+    assert!(view.definitive_presence().is_empty());
+
+    // A retoken or repoint keeps the seeded presence too.
+    let repoint = keyed(2, 1, 1);
+    stores.livetv_pump(&input_seeded(&repoint, 101, &seed));
+    assert_eq!(stores.livetv_view().presence_channels(), 12);
+    assert_eq!(stores.livetv_view().presence_single_server(), Some(sid(0)));
+}
+
+#[test]
+fn livetv_multi_server_empty_answer_from_other_server_preserves_seeded_primary() {
+    let mut stores = Stores::default();
+    let k = keys(2);
+    let seed = [(sid(0), 12)];
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)));
+    let jobs = stores.take_jobs_of(StoreId::LiveTv);
+    assert_eq!(jobs.len(), 2);
+
+    // Server 1 answers first with dvrs=[] (no tuner on server 1). Server 0 stays pending.
+    let mut pending_s0 = None;
+    for job in jobs {
+        let StoreJob::LiveTv(job, port) = job else { unreachable!() };
+        if job.req.server().0 == sid(1) {
+            finish_with(&port, job.addr, job.req, |_| Some(complete(Vec::new())));
+        } else {
+            pending_s0 = Some((job, port));
+        }
+    }
+    let _keep_s0 = pending_s0;
+    stores.livetv_pump(&input_seeded(&k, 100, &seed));
+    let view = stores.livetv_view();
+    assert_eq!(view.presence_channels(), 12, "server 1 empty never drops server 0 seeded presence");
+    assert_eq!(view.presence_single_server(), Some(sid(0)));
+    assert_eq!(view.definitive_presence(), &[(sid(1), 0)]);
+}
+
+#[test]
+fn livetv_definitive_empty_clears_seeded_presence_and_grant_move_revokes() {
+    let mut stores = Stores::default();
+    let k = keyed(1, 1, 1);
+    let seed = [(sid(0), 12)];
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 12);
+
+    // Server answers definitively empty -> Absent + definitive (s0, 0).
+    answer(&mut stores, Some(Vec::new()));
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)));
+    let view = stores.livetv_view();
+    assert_eq!(view.presence_channels(), 0);
+    assert_eq!(view.presence_single_server(), None);
+    assert_eq!(view.definitive_presence(), &[(sid(0), 0)]);
+    // Re-passing the same seed on subsequent frames does not resurrect Absent!
+    assert!(!stores.livetv_pump(&input_seeded(&k, 101, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // Grant move revokes presence without emitting definitive 0 from an empty list.
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    assert_eq!(stores.livetv_view().presence_channels(), 2);
+    assert_eq!(stores.livetv_view().presence_single_server(), Some(sid(0)));
+    pump(&mut stores, &keyed(1, 2, 2), 101);
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(stores.livetv_view().definitive_presence().is_empty());
 }
