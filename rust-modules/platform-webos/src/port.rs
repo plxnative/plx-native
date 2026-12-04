@@ -104,7 +104,7 @@ fn window(stored: Option<(c_int, c_int)>) -> WindowPlan {
 /// The plan for a panel of `size`: the fallback is what keeps a stored size the set will not give from
 /// bricking the launch, so it is part of the plan, not a separate step the caller could forget.
 fn plan_for(size: (c_int, c_int)) -> WindowPlan {
-    WindowPlan { title: c"plxnative", placement: Placement::Panel { size, fallback: window_fallback(size) } }
+    WindowPlan { title: c"Plyn", placement: Placement::Panel { size, fallback: window_fallback(size) } }
 }
 
 /// The canvas the interface is authored at, which is the window a webOS 4+ set always gets.
@@ -352,7 +352,7 @@ mod tests {
     fn the_plan_for_a_smaller_panel_carries_the_native_fallback() {
         for size in [(1600, 900), (1280, 720), (960, 540)] {
             let plan = super::plan_for(size);
-            assert_eq!(plan.title, c"plxnative");
+            assert_eq!(plan.title, c"Plyn");
             assert!(
                 matches!(plan.placement, super::Placement::Panel { size: s, fallback: Some(f) } if s == size && f == super::CANVAS),
                 "{size:?}"
