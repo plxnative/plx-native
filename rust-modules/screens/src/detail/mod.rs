@@ -612,7 +612,7 @@ impl DetailScreen {
             related: Shelf::new(entry, *cards::Which::Related.style()),
             collection: Shelf::new(entry, *cards::Which::Collection.style()),
             extras: Shelf::new(entry, *cards::Which::Extras.style()),
-            cast: Shelf::new(entry, *cards::Which::Cast.style()),
+            cast: Shelf::new(entry, *cards::Which::Cast.style()).label_cull(cast::UNDER_H),
             tabs: TabStrip::new(),
             season_pop: CtlPop::new(),
             ctl_pop: CtlPop::new(),
@@ -886,7 +886,7 @@ impl DetailScreen {
         let d = self.detail(meta)?;
         let set = self.hero_set(meta);
         let (moved, n) = hero::overflow_ctls(set);
-        let rows: Vec<_> = moved[..n]
+        let mut rows: Vec<_> = moved[..n]
             .iter()
             .filter(|ctl| match ctl {
                 hero::HeroCtl::GoToShow => hero::go_to_show_target(d).is_some(),
@@ -897,6 +897,9 @@ impl DetailScreen {
             })
             .copied()
             .collect();
+        if set.play_trailer {
+            rows.push(hero::HeroCtl::Trailer);
+        }
         let delete = if set.delete { hero_delete_subject(d) } else { None };
         Some((d.play_rk().to_string(), rows))
             .filter(|(_, rows)| !rows.is_empty() || delete.is_some())
@@ -2744,8 +2747,9 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
                 // shrank, a resume point that finished) may have taken the control away, and a row of a
                 // menu that outlived it acts on nothing. The ONE check, at the one door the overflow
                 // uses, against the same list the row's buttons and … menu are built from.
-                let (actions, n) = hero::actions(self.hero_set(H::metadata(cx)));
-                if actions[..n].contains(ctl) {
+                let set = self.hero_set(H::metadata(cx));
+                let (actions, n) = hero::actions(set);
+                if actions[..n].contains(ctl) || (*ctl == hero::HeroCtl::Trailer && set.play_trailer) {
                     self.activate_hero(*ctl, Some(*anchor), cx, fx, H::metadata(cx));
                 }
                 Handled::Yes
@@ -2884,6 +2888,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
         DetailScreen::redraw_focused::<H>(self, f, focus)
     }
     fn glides(&self) -> bool { true }
+    fn held_step_ms(&self) -> Option<u32> { Some(crate::registry::CARD_REPEAT_MS) }
     fn name(&self) -> &'static str {
         "detail"
     }
@@ -4781,6 +4786,7 @@ impl DetailScreen {
         // handling stays correct even though the disc itself is never shown.)
         hero::HeroSet {
             delete: self.delete_allowed && self.detail(meta).and_then(hero_delete_subject).is_some(),
+            play_trailer: self.detail(meta).and_then(hero::trailer_play).is_some(),
             version: self.detail(meta).is_some_and(|d| hero_versions(d).len() >= 2),
             tracks: self.detail(meta).is_some_and(|d| meta.has_preplay_tracks(d.sid, d.play_rk(), taken_version(d))),
             go_show: self.detail(meta).is_some_and(|d| hero::go_to_show_target(d).is_some()),

@@ -5,10 +5,27 @@ mod marker_access;
 pub(crate) use marker_access::MarkerAccessRunner;
 use plx_media::route::{choose, Choice, How};
 use plx_plex::plex::account::{PreferenceError, PreferenceRequest};
-use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DolbyVisionModePref, InstantDpadSeekingPref, UriEnginePref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
-    SkipIntervalPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref};
+use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, UriEnginePref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
+    SkipIntervalPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HudEndTimePref, UnderPostersPref};
 use plx_screens::registry::{AccountPreferenceReply, PreferenceCmd};
 use std::sync::mpsc::Sender;
+
+/// **Keep a capability answer with the seated profile's record**, off the frame: the record is written under the session's
+/// storage lock, which the main thread may never take (the guard aborts the process, as it did for a Live TV pill that
+/// wrote from the frame). The profile is captured here, on the main thread, and the write is refused on the worker if the
+/// seat, the credentials or the tenure moved in between, so an answer can never land on another profile's record.
+pub(crate) fn keep_capability(what: &'static str,
+    persist: impl FnOnce(&plx_plex::plex::session::ProfileWrite) -> bool + Send + 'static)
+    -> Option<plx_base::storage_worker::TypedTicket<bool>> {
+    let write = plx_plex::plex::session::ProfileWrite::capture()?;
+    Some(plx_base::storage_worker::submit_retained(move || {
+        let ok = persist(&write);
+        if !ok {
+            plx_base::eventlog::log(&format!("capability: {what} not kept: the write was refused"));
+        }
+        ok
+    }))
+}
 
 /// The one place a Settings pick meets the write door: each row's own `SETTINGS` policy
 /// (`How::settings`) decides whether the pick is confirmed first or published at once.
@@ -25,7 +42,7 @@ fn choose_setting(choice: Choice, reply: Sender<bool>) {
         Choice::SkipInterval(v) => choose::<SkipIntervalPref>(v, How::settings::<SkipIntervalPref>(reply)),
         Choice::DeckPress(v) => choose::<DeckPressPref>(v, How::settings::<DeckPressPref>(reply)),
         Choice::UnderPosters(v) => choose::<UnderPostersPref>(v, How::settings::<UnderPostersPref>(reply)),
-        Choice::TrailerAutoplay(v) => choose::<TrailerAutoplayPref>(v, How::settings::<TrailerAutoplayPref>(reply)),
+        Choice::DetailAutoplay(v) => choose::<DetailAutoplayPref>(v, How::settings::<DetailAutoplayPref>(reply)),
         Choice::HudEndTime(v) => choose::<HudEndTimePref>(v, How::settings::<HudEndTimePref>(reply)),
         Choice::SubtitleSize(v) => choose::<SubtitleSizePref>(v, How::settings::<SubtitleSizePref>(reply)),
         Choice::SubtitlePosition(v) => choose::<SubtitlePositionPref>(v, How::settings::<SubtitlePositionPref>(reply)),
@@ -223,7 +240,7 @@ mod tests {
         session::save(&account());
         let mut store = BrowseStore::default();
         store.seed_pins_for_test(&[false]);
-        assert!(store.run_for_test(BrowseCmd::ApplyPins(vec![(0, true)])));
+        assert!(store.run_for_test(BrowseCmd::ApplyPins { libs: vec![(0, true)], live_tv: None }));
         let mut jobs = store.take_jobs();
         assert_eq!(jobs.len(), 1);
         let StoreJob::BrowsePreferences(job, port) = jobs.remove(0) else { panic!("preference job") };
@@ -261,7 +278,7 @@ mod tests {
         session::save(&account());
         let mut store = BrowseStore::default();
         store.seed_pins_for_test(&[false]);
-        assert!(store.run_for_test(BrowseCmd::ApplyPins(vec![(0, true)])));
+        assert!(store.run_for_test(BrowseCmd::ApplyPins { libs: vec![(0, true)], live_tv: None }));
         let mut jobs = store.take_jobs();
         assert_eq!(jobs.len(), 1);
         let queue = FullStorageQueue::new();

@@ -1257,7 +1257,7 @@ mirrored in `img.rs`'s decode-budget note.
 
 | UI element | request (all `minSize=1`) | source aspect differs from the box → |
 |---|---|---|
-| Poster card | `width=250&height=375`, `url=thumb` | long side overshoots; cropped at draw (`art_uv`), except on Live TV's On now shelf (`RowStyle::PROGRAMME`), where art more than 8% off 2:3 is contained whole over its own blurred copy (`art_fit::place`), or, for a programme image with transparency, over the flat Recent-plate ground instead of a blur (`art_fit::CopySpec::ground`); Live TV's Channels shelf is not a poster row, it draws the 250 x 140 channel plate |
+| Poster card | `width=250&height=375`, `url=thumb` | long side overshoots; cropped at draw (`art_uv`), except on Live TV's On now shelf (`RowStyle::PROGRAMME`), where art more than 8% off 2:3 is contained whole over its own blurred copy (`art_fit::place`), or, for a programme image with transparency, over the flat Recent-plate ground instead of a blur (`art_fit::CopySpec::ground`); Live TV's Channels shelf and Home's Recent channels row are not poster rows, they draw the 250 x 140 channel plate |
 | Landscape still (episode / shelf) | `width=420&height=236`, still → show art → poster | cropped at draw (`art_uv`) |
 | Person headshot, profile avatar | `width=300&height=300`, `url=thumb` | cropped at draw, headshots riding high (`Crop::Headshot`) |
 | Profile chip avatar | `width=128&height=128` | cropped at draw |
@@ -1754,12 +1754,12 @@ after a gap re-asks the server's titles whole. The tile flips when the answer la
 *Live-update gaps*). The same create or delete also moves that server's lists: one quiet Home refetch
 and one section-shelf invalidate (coalesced like a `stopped`'s), and one `BrowseCmd::ListingsChanged` for its
 library listings. **None of these four (the re-match, the refetch, the invalidate and the re-list) is made
-when the entry arrives.** A scan delivers about one finished entry a second for minutes, and over a remote
+when a feed entry arrives.** A scan delivers about one finished entry a second for minutes, and over a remote
 link one row read takes seconds, so re-reading on each entry kept every read the viewer scrolled to stuck in
 a queue (#1458). A server's entries wait for ITS feed to go quiet: the four are made once, when no library
 entry for that server has arrived for 10 s (`LIBRARY_QUIET_FRAMES`) or when 60 s
 (`LIBRARY_LONGEST_WAIT_FRAMES`) have passed since the oldest entry not yet spent, so a feed that never goes
-quiet still refreshes about once a minute; the next entry starts a new wait. The wait is counted in pumped frames and holds only library entries: a `stopped` session's
+quiet still refreshes about once a minute; the next entry starts a new wait. A delete the viewer made and the server confirmed (`NotifyOut::confirmed`) is not waited on: it ends its server's wait in the pump that carries it. The wait is counted in pumped frames and holds only library entries: a `stopped` session's
 refetch and invalidate, a feed gap's sweep and the read-backs above are not waited on, and the spacings
 downstream (5 s per quiet refetch, per section shelf and per re-match) still apply.
 PMS sends the same `finished` frame for a refreshed item as for a new one, so the open grid
@@ -1964,10 +1964,10 @@ every open and publishes no duration. This is an implemented extension of the li
 resource cleanup for this route still require device or server evidence; the official client's
 sequence above proves only the direct-play route.
 
-**Zapping: one run of presses is one session.** Up, Down, CH+ and CH- in the live player step a target the banner
-follows at once, and the app is asked to tune only 600 ms after the last press (`PlayerReq::Tune`, the player screen's
+**Zapping: one run of presses is one session.** CH+ and CH- in the live player step a target the banner
+follows at once (D-pad Up and Down no longer zap; they only raise the banner), and the app is asked to tune only 600 ms after the last press (`PlayerReq::Tune`, the player screen's
 `zap` machine), so a run of presses sends steps 1 to 4 above once, for the channel it ended on, and none for the
-channels it passed; a run that ends on the channel already playing (Up then Down, or a full lap of the lineup) sends
+channels it passed; a run that ends on the channel already playing (CH+ then CH-, or a full lap of the lineup) sends
 nothing, and the stream is neither stopped nor restarted. The tune retires the playing channel first, with the ritual an exit uses (the `stopped` timeline of
 step 5, which frees the tuner of a one-tuner server before it is asked for another), then starts the new one. Nothing is
 sent while the debounce runs, so the old stream keeps playing under the art and the banner until the tune. How a real
@@ -2071,8 +2071,11 @@ five-minute success lifetime and 45-second failure cooldown, but only to SCHEDUL
 `AccessState::view` publishes as the independent intro/credits frame inputs is the last SETTLED
 answer for the seat. A stale answer, a re-read in flight and a failed re-read all keep those settled
 grants, so a Settings row or an automatic offer never drops out and returns while the viewer sits on
-it; only a landed successful answer replaces them, and another seat clears them. A seat with no
-answer yet has no grants. It never logs a response body or credentials.
+it; only a landed successful answer replaces them, and another seat switches to its own state. A
+returning seat with no live answer yet starts from any grants persisted in
+`ProfilePrefs::marker_grants` (`stored_marker_grants`, seeded at seat alignment while
+`needs_refresh` remains true so seating still queries plex.tv); only a seat with neither a live
+answer nor a stored record starts without grants. It never logs a response body or credentials.
 
 An implicit owner (no Home profile selected) keeps its original blank profile key. Marker access
 uses the unique admin roster identity only when the captured credential is the same account token,

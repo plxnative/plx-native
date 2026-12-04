@@ -1789,15 +1789,14 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         pa.apply_inplace_seek_post(t, now);
     }
 
-    let load = pa.tick_feed_load(now, crate::route::is_segmented_hls(ps), SPEED_AUDIO_DEADLINE_MS);
+    let load = pa.tick_feed_load(now, crate::route::uses_hls_transport(ps), SPEED_AUDIO_DEADLINE_MS);
     if let Some(timeout) = load.timeout { note_load_timeout(timeout); }
     if let Some(reason) = load.speed_fallback { super::fall_back_from_speed(ps, pa, reason); }
 
     // Load and speed policy are settled. Borrow the physical feed for ACB, feeding and EOS.
     let physical = pa.tick_feed_presentation(
         plx_playback_contract::feed::HoldRoute::of(
-            // A Live TV direct stream also needs the HLS hold when its playlist stops advancing.
-            crate::route::is_segmented_hls(ps) || crate::route::is_live(ps),
+            crate::route::uses_hls_transport(ps),
             crate::route::is_preview(ps),
             crate::route::is_progressive_original(ps),
         ),
@@ -5318,6 +5317,24 @@ mod native_seek_pump_tests {
         assert_eq!(rig.eng().native_epoch, epoch, "still the same Engine");
     }
 
+    #[test]
+    fn direct_live_channel_uses_hls_transport_and_is_not_progressive_original() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new(None);
+        crate::route::mark_live_for_test(&mut rig.ps);
+        assert!(!crate::route::is_segmented_hls(&rig.ps));
+        assert!(crate::route::uses_hls_transport(&rig.ps));
+        assert!(!crate::route::is_progressive_original(&rig.ps));
+        assert_eq!(
+            plx_playback_contract::feed::HoldRoute::of(
+                crate::route::uses_hls_transport(&rig.ps),
+                crate::route::is_preview(&rig.ps),
+                crate::route::is_progressive_original(&rig.ps),
+            ),
+            plx_playback_contract::feed::HoldRoute::SegmentedHls
+        );
+    }
+
     /// A Segment seek driven to the Play it accepts: returns the native epoch the sink's callbacks
     /// address. `before_play` runs after the seek is armed and before the keyframe lands, so a
     /// callback it delivers is one the landing's baseline (taken at Play) excludes.
@@ -6572,7 +6589,13 @@ mod end_of_film_tests {
 
         /// One pipeline period: the clock runs 200 ms, the sink takes its tick, the frame runs.
         pub(super) fn step(&mut self) {
-            ffi_host::advance_clock_for_test(TICK_MS);
+            self.step_clock(TICK_MS);
+        }
+
+        /// [`Self::step`] in which the sink clock runs only `clock_ms` of the period the wall does:
+        /// a clock still spinning up after a Play.
+        pub(super) fn step_clock(&mut self, clock_ms: i64) {
+            ffi_host::advance_clock_for_test(clock_ms);
             ffi_host::tick_for_test();
             if let Some(wall) = self.wall_ms.as_mut() {
                 *wall += TICK_MS as u32;

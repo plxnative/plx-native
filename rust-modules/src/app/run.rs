@@ -186,6 +186,16 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             app.pages.emit(plx_machine::machine::MachineId::Input,
                 plx_machine::machine::Fx::App(plx_screens::registry::AppFx::Preferences(command)));
         }
+        // **A seated profile's plex.tv grants are asked for when it is seated, not when a page that shows them opens.**
+        // Settings > Playback lists Skip intro / Skip credits from them, and the read used to start only when that page
+        // did: the rows came in a second after the page, under the viewer's hand. The effect is the one the page
+        // pushes (`EnsureMarkerAccess`), so admission, the answer fence and the TTL are the same; it is a no-op while a
+        // read is in flight or fresh, and for a profile with nothing to ask for.
+        if app.runtime.bridge(&mut app.bridge).marker_preferences().needs_refresh {
+            app.pages.emit(plx_machine::machine::MachineId::Input,
+                plx_machine::machine::Fx::App(plx_screens::registry::AppFx::Preferences(
+                    plx_screens::registry::PreferenceCmd::EnsureMarkerAccess)));
+        }
     }
     fn ingest(&mut self) {
         unsafe { ingest(self.app, &mut self.fr); }
@@ -253,7 +263,7 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
         // The container runs its frame: the pending navigation's commit (at `PageDip`'s floor),
         // then the owned screens' inputs, ticks, timers and effects. `app/bridge.rs` is the seam.
         let App { runtime, bridge: retained, rec, player, adapters, menu_play_await,
-            repause_at, refresh_hubs, ptr, boot_initial, pages, inputs, running, .. } = &mut *app;
+            repause_at, refresh_hubs, ptr, boot_initial, theme_music, pages, inputs, running, .. } = &mut *app;
         let mut bridge = runtime.bridge(retained);
         let supplied = match rec.replay_results(|id| bridge.recorded_client(id)) {
             Ok(results) => results,
@@ -272,7 +282,7 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             adapters, menu_play_await,
             playback: &mut super::playback::LivePlaybackResources,
             repause_at, refresh_hubs, ptr,
-            rec, boot_initial };
+            rec, boot_initial, theme_music };
         let (_word, tree_report) = if let Some(results) = supplied {
             let mut stores = std::collections::BTreeSet::new();
             for (address, _) in &results {
@@ -425,6 +435,7 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
             app.reread.resume();
         }
     }
+    app.runtime.bridge(&mut app.bridge).watch_party_pump(fr.now);
     if app.boot_initial.is_some() && app.prev == 0 {
         plx_base::eventlog::log(&format!("bootstrap: first-loop tree={:016x} now={}", app.pages.state_hash(), fr.now));
     }
@@ -609,7 +620,8 @@ fn publish_resources(app: &mut App, fr: &mut Frame) {
                 adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                theme_music: &mut app.theme_music },
             fr.now, &mut report);
         fr.underlay_moving |= report.underlay_moving;
     }
@@ -1377,6 +1389,7 @@ unsafe fn host_background(app: &mut App, fr: &mut Frame, edge: Lifecycle, playin
     // off its page (`content::halt_preview_off_its_page`). A Load that has not returned is
     // left Abandoning, and a preview session is never parked for the foreground reload —
     // that reload would bring the trailer back as ordinary playback.
+    app.theme_music.stop_immediate();
     super::content::halt_preview_now(&mut app.player.session, &mut app.adapters.player);
     if plx_media::route::is_live(&app.player.session) {
         log("livetv: background ends the channel");
@@ -1560,7 +1573,7 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
             // `Edge::Repeat` as `press.note_alive`, so a swallowed beat is a hold that
             // looks like a lost key-up and springs back without activating.
             let ok = is_ok(sym);
-            if ok || app.modal_repeat.ready(tree_tick.ms) {
+            if ok || admit_held_repeat(&mut app.modal_repeat, &app.pages, tree_tick.ms) {
                 app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, plx_machine::machine::Source::Sdl));
             }
             return;
@@ -2156,7 +2169,8 @@ fn park_on_decoder_release(app: &mut App) {
     if plx_media::route::preview_request(&app.player.session) {
         // A trailer is never parked (an app switch ends it too): restoring it would bring the
         // trailer back as ordinary playback.
-        super::content::halt_preview_now(&mut app.player.session, &mut app.adapters.player);
+        app.theme_music.stop_immediate();
+    super::content::halt_preview_now(&mut app.player.session, &mut app.adapters.player);
         return;
     }
     if !app.adapters.player.is_live() || app.player.lifecycle.awaiting_load() {
@@ -2838,6 +2852,7 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             // forces a recapture, so the alert's exit shows whatever is actually on screen now —
             // the incoming sign-in page — rather than a ghost of the screen the sweep just erased.
             plx_screens::registry::LoopReq::DeleteAllLocalData => {
+                resources.theme_music.stop_immediate();
                 if request_local_erasure(resources.rec, bridge, pages) {
                     *resources.boot_initial = None;
                 } else { return AppCommandOutcome::Refused; }
@@ -2857,6 +2872,7 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             // whole of mounting the owned screen it lands on — see
             // `enter_profiles_from_onboard`'s doc.
             plx_screens::registry::LoopReq::AccountChangeProfile => {
+                resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages,
                     plx_session::auth::SessionCmd::StartSwitch(plx_session::auth::Picker::ChangeProfile));
                 // **`switch_profile`, not a bare `Root(Profiles)`.** Every page of the outgoing
@@ -2865,10 +2881,12 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
                 super::bridge::switch_profile(pages);
             }
             plx_screens::registry::LoopReq::AccountSignIn => {
+                resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages, plx_session::auth::SessionCmd::StartLogin);
                 super::bridge::nav_root(pages, AppArg::Login);
             }
             plx_screens::registry::LoopReq::AccountSignOut => {
+                resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages, plx_session::auth::SessionCmd::SignOut);
                 super::bridge::nav_root(pages, AppArg::Login);
             }
@@ -3217,7 +3235,6 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         super::bridge::execute_endpoint_outcomes(&mut app.pages, upgrades);
         app.runtime.bridge(&mut app.bridge).person_pump();
         app.runtime.bridge(&mut app.bridge).collection_pump();
-        app.runtime.bridge(&mut app.bridge).livetv_pump();
         // …and the Detail pages whose item, season or show it just spoke about: re-read from the
         // server's word, wherever on the stack they are (`content::reconcile_details`).
         let landed = app.runtime.bridge(&mut app.bridge).take_landed_views();
@@ -3230,6 +3247,13 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // mounts. It raises the Metadata store's notice, since a landing that grows
         // the actions row must be drawn without waiting for a keypress.
         app.runtime.bridge(&mut app.bridge).metadata_pump_alt_sources();
+        app.theme_music.tick(
+            &app.pages,
+            app.runtime.metadata_view(),
+            &app.player.session,
+            &app.adapters.player,
+            app.window_activity.allow_present(true),
+        );
 }
 
 /// What a landed play does once its resume is settled: the Load, and the off-route backstop. Reached
@@ -4103,6 +4127,17 @@ fn controlled_replay(app: &App) -> bool {
     app.boot_initial.is_some() && matches!(&app.rec, super::recorder::Recplay::Replaying(_))
 }
 
+fn admit_held_repeat(
+    gate: &mut RepeatGate,
+    pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    now: u32,
+) -> bool {
+    match super::bridge::held_step_ms(pages) {
+        Some(ms) => gate.paced(now, ms),
+        None => gate.ready(now),
+    }
+}
+
 /// The same bounded physical-key bookkeeping for controlled recording and supplied replay.
 /// The original source and event timestamp survive; replay does not synthesize a new SDL time.
 unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::InputEvent<u32>) {
@@ -4140,7 +4175,7 @@ unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::Input
     match edge {
         Edge::Up => on_key_up(sym, &mut app.down_sym),
         Edge::Repeat if sym == app.down_sym => {
-            if !app.modal_repeat.ready(event.at.ms) { return; }
+            if !admit_held_repeat(&mut app.modal_repeat, &app.pages, event.at.ms) { return; }
         }
         _ => {
             app.last_input = event.at.ms;
@@ -4272,6 +4307,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             frame: platform.shell.frame(),
             t0: Default::default(),
             instr: plx_base::diag::heartbeat::Instruments::new(false, 22.0),
+            theme_music: crate::app::theme_music::ThemeMusicController::stub(),
             scenarios: crate::dev::scenarios::Scenarios {
             #[cfg(feature = "devtriggers")]
             poster_gate: Default::default(),
@@ -5116,6 +5152,110 @@ pub(in crate::app) mod lifecycle_regression_tests {
         }
         assert!(seen[0].iter().any(|(inputs, _)| !inputs.is_empty()), "premise: the page takes the keys");
         assert_eq!(seen[0], seen[1], "a host's key and an SDL key leave the same inputs and the same down slot");
+    }
+
+    /// **Held direction repeats pace a card page (~110 ms) while overlays keep `RepeatGate::STEP_MS`
+    /// (160 ms) and OK repeats stay ungated**, across SDL, hosted `HostEvent::Key`, and
+    /// `controlled_key_input`.
+    #[test]
+    fn held_direction_repeats_pace_card_pages_faster_than_surfaces_and_leave_ok_ungated() {
+        use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source, Tick};
+        use plx_ui::consts::{Action, raw_pair};
+        let _serial = plx_base::testlock::serial();
+        let repeated_ms = |app: &mut App| -> Vec<u32> {
+            app.inputs.drain(..).map(|e| e.at.ms).collect()
+        };
+
+        for hosted in [false, true] {
+            let mut app = app();
+            super::super::bridge::show_page(&mut app.pages, AppArg::Home);
+            frame(&mut app, 0);
+            let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+            assert_eq!(
+                super::super::bridge::held_step_ms(&app.pages),
+                Some(plx_screens::registry::CARD_REPEAT_MS),
+                "Home card page declares the fast held-repeat cadence (hosted {hosted})"
+            );
+
+            clock::set_replay(1_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Down);
+            app.inputs.clear();
+            for ms in (1_500..=1_950).step_by(50) {
+                clock::set_replay(ms);
+                deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Repeat);
+            }
+            assert_eq!(
+                repeated_ms(&mut app),
+                vec![1_500, 1_650, 1_750, 1_850, 1_950],
+                "50 ms repeats on Home pace to ~110 ms (hosted {hosted})"
+            );
+            clock::set_replay(2_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Up);
+
+            clock::set_replay(2_100);
+            deliver_key(&mut app, &mut fr, hosted, Action::Ok, Edge::Down);
+            app.inputs.clear();
+            for ms in [2_150, 2_200, 2_250] {
+                clock::set_replay(ms);
+                deliver_key(&mut app, &mut fr, hosted, Action::Ok, Edge::Repeat);
+            }
+            assert_eq!(
+                repeated_ms(&mut app),
+                vec![2_150, 2_200, 2_250],
+                "OK repeats stay ungated so long-press liveness never stalls (hosted {hosted})"
+            );
+            assert_eq!(
+                app.modal_repeat.last,
+                Some(1_940),
+                "ok || short-circuit leaves the repeat gate untouched (hosted {hosted})"
+            );
+            clock::set_replay(2_300);
+            deliver_key(&mut app, &mut fr, hosted, Action::Ok, Edge::Up);
+
+            super::super::bridge::open_settings(&mut app.pages);
+            frame(&mut app, 2_316);
+            assert!(app.pages.surface_up(), "Settings mounts as an overlay surface");
+            assert_eq!(
+                super::super::bridge::held_step_ms(&app.pages),
+                None,
+                "an overlay surface over a card page falls back to the 160 ms default gate (hosted {hosted})"
+            );
+
+            clock::set_replay(3_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Down);
+            app.inputs.clear();
+            for ms in (3_500..=3_950).step_by(50) {
+                clock::set_replay(ms);
+                deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Repeat);
+            }
+            assert_eq!(
+                repeated_ms(&mut app),
+                vec![3_500, 3_700, 3_900],
+                "50 ms repeats on Settings surface pace to the 160 ms default gate (hosted {hosted})"
+            );
+            clock::set_replay(4_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Up);
+        }
+
+        let mut app = app();
+        super::super::bridge::show_page(&mut app.pages, AppArg::Home);
+        frame(&mut app, 0);
+        let (sym, wcode) = raw_pair(Action::Right);
+        let key_ev = |ms: u32, edge: Edge| InputEvent {
+            at: Tick { ms, dt_us: 0 },
+            source: Source::Sdl,
+            kind: InputKind::Key { key: Key::Right, sym, wcode, edge, at_edge: false },
+        };
+        unsafe { controlled_key_input(&mut app, key_ev(1_000, Edge::Down)); }
+        app.inputs.clear();
+        for ms in (1_500..=1_950).step_by(50) {
+            unsafe { controlled_key_input(&mut app, key_ev(ms, Edge::Repeat)); }
+        }
+        assert_eq!(
+            repeated_ms(&mut app),
+            vec![1_500, 1_650, 1_750, 1_850, 1_950],
+            "controlled_key_input shares the same ~110 ms held-repeat pace on Home"
+        );
     }
 
     /// **A press with no action flows on as the pair it was.** An unsupported key (the colour
@@ -7527,7 +7667,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                theme_music: &mut app.theme_music },
             32, &mut report);
         assert_eq!(app.pages.frame_index(), turn, "continuation is not another frame");
         assert!(report.steps_post <= plx_ui::dispatch::MAX_STEPS_POST);
@@ -7600,7 +7741,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
                         adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                         playback: &mut super::playback::LivePlaybackResources,
                         repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                        ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                        ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                        theme_music: &mut app.theme_music },
                     now, &mut report, &mut passive);
                 assert_eq!((passive.ticks, passive.focus, passive.states, passive.presents, passive.done), (1,1,1,1,1),
                     "the passive caller survives owned recording and the POST continuation");
@@ -7755,7 +7897,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                theme_music: &mut app.theme_music },
             32, &mut report);
         assert_eq!(report.steps_post, plx_ui::dispatch::MAX_STEPS_POST);
         assert_eq!(super::super::bridge::player(&app.pages).unwrap().hud.until,
