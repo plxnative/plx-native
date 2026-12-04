@@ -2194,8 +2194,8 @@ video::-webkit-media-controls-start-playback-button {
     padding: 0 6px;
   }
   .site-nav,
-  .header-github,
-  .header-kofi {
+  .header-bar:has(.header-menu) .header-github,
+  .header-bar:has(.header-menu) .header-kofi {
     display: none;
   }
   .header-actions {
