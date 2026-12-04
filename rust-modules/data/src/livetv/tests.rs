@@ -870,12 +870,60 @@ fn livetv_definitive_empty_clears_seeded_presence_and_grant_move_revokes() {
     assert!(!stores.livetv_pump(&input_seeded(&k, 101, &seed)));
     assert_eq!(stores.livetv_view().presence_channels(), 0);
 
-    // Grant move revokes presence without emitting definitive 0 from an empty list.
+    // Grant move revokes presence without emitting definitive 0 from an empty list,
+    // and keeps the slot suppressed across same-tick and subsequent-tick seed inputs until reset.
     let mut stores = Stores::default();
     ready_lineup(&mut stores, &keyed(1, 1, 1));
     assert_eq!(stores.livetv_view().presence_channels(), 2);
     assert_eq!(stores.livetv_view().presence_single_server(), Some(sid(0)));
-    pump(&mut stores, &keyed(1, 2, 2), 101);
+    stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 101, &seed));
     assert_eq!(stores.livetv_view().presence_channels(), 0);
     assert!(stores.livetv_view().definitive_presence().is_empty());
+    assert!(!stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 102, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // Tokenless slot (`key == None` in ClientKeys::captured) is never seeded either.
+    let mut stores = Stores::default();
+    let tokenless = ClientKeys::captured(
+        sid(0),
+        1,
+        1,
+        [(
+            sid(0),
+            None,
+            plx_plex::plex::ClientFacts {
+                machine_id: "m0".to_owned(),
+                described: None,
+                source: None,
+                stream_allowed: false,
+            },
+        )],
+    );
+    let _ = stores.livetv_pump(&input_seeded(&tokenless, 100, &seed));
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Failed);
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&tokenless, 101, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+}
+
+#[test]
+fn livetv_registry_shaped_repoint_moving_instance_and_grant_keeps_lineup_while_same_instance_grant_move_revokes() {
+    let mut stores = Stores::default();
+    let seed = [(sid(0), 12)];
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    assert_eq!(stores.livetv_view().channels.len(), 2);
+    assert_eq!(stores.livetv_view().presence_channels(), 2);
+
+    // Real registry re-point constructs a fresh `Client`, moving both `instance` and `grant`.
+    let repoint = keyed(2, 2, 2);
+    stores.livetv_pump(&input_seeded(&repoint, 101, &seed));
+    assert_eq!(stores.livetv_view().channels.len(), 2, "live-to-live endpoint re-point keeps lineup");
+    assert_eq!(stores.livetv_view().presence_channels(), 2);
+    let (job, _port) = take(&mut stores);
+    assert!(matches!(job.req.work, Work::Discover), "re-point still enqueues fresh discovery");
+
+    // Same-client grant move revokes lineup and suppresses Frame-0 re-seeding.
+    stores.livetv_pump(&input_seeded(&keyed(2, 3, 3), 102, &seed));
+    assert!(stores.livetv_view().channels.is_empty());
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
 }

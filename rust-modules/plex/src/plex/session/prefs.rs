@@ -56,10 +56,11 @@ mod track_memory_document_tests;
 #[cfg(test)]
 mod track_memory_tests;
 pub use profile_prefs::{
-    effective, effective_hud, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref,
-    persist_profile_server_catalog, put_own, put_own_grants, put_own_hud, put_own_server_catalog,
-    stored_effective, stored_effective_hud, stored_marker_grants, stored_server_catalog, CachedSection,
-    CachedServerCatalog, ProfilePrefs, ProfilePrefsPref, ProfilePrefsRecord, ProfileSetting, ProfileWrite,
+    effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud,
+    persist_profile_pref, persist_profile_server_catalog, put_own, put_own_grants, put_own_hud,
+    put_own_server_catalog, stored_effective, stored_effective_hud, stored_marker_grants,
+    stored_server_catalog, CachedSection, CachedServerCatalog, ProfilePrefs, ProfilePrefsPref,
+    ProfilePrefsRecord, ProfileSetting, ProfileWrite, SERVER_CATALOG_TITLE_MAX_BYTES,
 };
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};
 pub use track_memory::{

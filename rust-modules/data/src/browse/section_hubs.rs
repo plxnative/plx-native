@@ -709,12 +709,6 @@ impl super::BrowseState {
         }
     }
 
-    pub(super) fn hubs_on_kind_change(&mut self, sec: usize) {
-        if self.hubs_flight.as_ref().is_some_and(|out| out.sec == sec) {
-            self.hubs_flight = None;
-        }
-    }
-
     /// Reads one row's window: a page the reader walked to, or the cards of a row that came back
     /// into the held range, at the offset it left.
     fn hubs_spawn_row(&mut self, sec: usize, adapter: &Arc<super::BrowseAdapter>, keys: &ClientKeys,
@@ -2734,6 +2728,7 @@ mod tests {
             )],
         );
         let mut state = BrowseState::default();
+        let seat = plx_plex::plex::session::Seat::Seated { user: String::new(), stamp: stamp.clone() };
         let inp = BrowseRosterInput {
             tenure: 0,
             keys: &keys,
@@ -2741,6 +2736,7 @@ mod tests {
             visible_generation: 0,
             settled: true,
             profile_key: "",
+            seat: &seat,
             live_tv_channels: 0,
             live_tv_source: None,
         };
@@ -2785,5 +2781,142 @@ mod tests {
         };
         assert_eq!(next_job.req.sec, 1);
         assert_eq!(next_job.req.epoch, state.table_epoch());
+    }
+
+    #[test]
+    fn reconcile_kind_change_bumps_epoch_discards_stale_hubs_and_directory_and_rearms_siblings() {
+        use super::super::{BrowseAdapter, BrowseRosterInput, BrowseState, DirectoryResult, GenreEntry, LibraryType, SecKind};
+        use crate::stores::StoreJob;
+        use plx_plex::plex::session::prefs::put_own_server_catalog;
+        use plx_plex::plex::session::{CachedSection, CachedServerCatalog, HomePins, PinnedLib, Session};
+
+        let _serial = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("m1", "127.0.0.1", 9, "tok-kind", "cid");
+        let client = plx_plex::plex::client_for(sid).unwrap();
+        let mut keys = ClientKeys::default();
+        keys.refill_roster(
+            sid,
+            1,
+            1,
+            [sid],
+            plx_plex::plex::client_for,
+            plx_plex::plex::server_facts,
+            plx_plex::plex::server_probe_result,
+        );
+
+        let mut session = Session {
+            client_id: "cid".into(),
+            account_token: "acct".into(),
+            home_pins: vec![HomePins {
+                user: String::new(),
+                asked: true,
+                on: vec![
+                    PinnedLib { machine_id: "m1".into(), key: 1, ..Default::default() },
+                    PinnedLib { machine_id: "m1".into(), key: 2, ..Default::default() },
+                ],
+                off: Vec::new(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let stamp = plx_plex::plex::session::account_stamp(&session);
+        put_own_server_catalog(
+            &mut session.prefs.profile_prefs,
+            "",
+            &stamp,
+            vec![CachedServerCatalog {
+                machine_id: "m1".into(),
+                sections: vec![
+                    CachedSection { key: 1, title: "Library One".into(), kind: "movie".into() },
+                    CachedSection { key: 2, title: "Sibling Shows".into(), kind: "show".into() },
+                ],
+                live_tv_channels: None,
+            }],
+        );
+        let mut state = BrowseState::default();
+        let seat = plx_plex::plex::session::Seat::Seated { user: String::new(), stamp: stamp.clone() };
+        let inp = BrowseRosterInput {
+            tenure: 0,
+            keys: &keys,
+            session: &session,
+            visible_generation: 0,
+            settled: true,
+            profile_key: "",
+            seat: &seat,
+            live_tv_channels: 0,
+            live_tv_source: None,
+        };
+        state.sync_roster_owned(&inp);
+        let adapter = Arc::new(BrowseAdapter::default());
+        let mut jobs = Vec::new();
+        // Put idx=0 hubs read in flight, then arm sibling idx=1 while the single-flight claim is busy.
+        state.hubs_kick(0, &adapter, &keys, &mut jobs);
+        let Some(StoreJob::BrowseHubs(old_job, old_port)) = jobs.pop() else {
+            panic!("expected BrowseHubs job for idx=0");
+        };
+        state.hubs_kick(1, &adapter, &keys, &mut jobs);
+        assert!(jobs.is_empty());
+        let pre_change_epoch = old_job.req.epoch;
+
+        adapter.genres.claim(0);
+        adapter.genres.post(
+            DirectoryResult {
+                epoch: pre_change_epoch,
+                sec: 0,
+                client,
+                token_gen: client.token_gen(),
+                library_type: LibraryType::Primary,
+                list: vec![GenreEntry { id: "stale-movie-genre".into(), title: "Stale Movie Genre".into() }],
+                ok: true,
+                letters: None,
+            },
+            |_| true,
+        );
+
+        // Live discovery changes key=1 (idx=0) from Movie -> Show without pruning any row.
+        state.reconcile_sections_for_test(
+            0,
+            Some(vec![(1, "Library One".into(), SecKind::Show), (2, "Sibling Shows".into(), SecKind::Show)]),
+            &session,
+            "",
+        );
+        assert_ne!(state.table_epoch(), pre_change_epoch, "kind change must bump table_epoch");
+
+        // Stale pre-change Genres landing must be discarded rather than setting genres_done/genres on idx=0.
+        assert!(!state.land_directory_owned_with_gate(
+            &plx_machine::landgate::Gate::default(),
+            &adapter.genres,
+            |s, list, _, _| {
+                s.genres_done = true;
+                s.genres = Arc::new(list);
+            },
+        ));
+        assert!(state.states()[0].genres.is_empty());
+
+        // Stale pre-change BrowseHubs landing for idx=0 is also discarded cleanly.
+        old_port.done(
+            old_job.addr,
+            BrowseHubsAnswer(HubResult {
+                gen: old_job.addr.req.0,
+                epoch: pre_change_epoch,
+                sec: 0,
+                key: old_job.req.key,
+                outcome: Outcome::List(None),
+            }),
+        );
+        assert!(!state.hubs_land(&adapter, &plx_machine::landgate::Gate::default(), &keys));
+
+        // Sibling idx=1 was re-armed after the epoch bump and re-emits its BrowseHubs read cleanly.
+        let mut retry_jobs = Vec::new();
+        state.hubs_kick(1, &adapter, &keys, &mut retry_jobs);
+        assert_eq!(retry_jobs.len(), 1, "sibling section must re-arm after kind-change epoch bump");
+        let Some(StoreJob::BrowseHubs(next_job, _)) = retry_jobs.pop() else {
+            panic!("expected re-armed sibling BrowseHubs job");
+        };
+        assert_eq!(next_job.req.sec, 1);
+        assert_eq!(next_job.req.epoch, state.table_epoch());
+
+        plx_plex::plex::reset_servers_for_test();
     }
 }

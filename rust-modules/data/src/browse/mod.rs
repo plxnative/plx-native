@@ -315,6 +315,8 @@ pub struct BrowseRosterInput<'a> {
     pub tenure: u64,
     pub settled: bool,
     pub profile_key: &'a str,
+    /// Explicit seating verdict (`Seat::Unseated` refuses per-profile cache reads even when `profile_key` is empty).
+    pub seat: &'a plx_plex::plex::session::Seat,
     pub live_tv_channels: usize,
     pub live_tv_source: Option<ServerId>,
 }
@@ -1052,6 +1054,7 @@ pub struct BrowseState {
     profile_key: String,
     roster_profile_key: String,
     session_settled: bool,
+    roster_seat_seated: bool,
     sources: Vec<BrowseSource>,
     sections: Vec<BrowseSection>,
     states: Vec<SecState>,
@@ -1305,6 +1308,7 @@ impl Default for BrowseState {
             profile_key: String::new(),
             roster_profile_key: String::new(),
             session_settled: false,
+            roster_seat_seated: false,
         }
     }
 }
@@ -1321,8 +1325,10 @@ impl BrowseState {
     }
 
     pub fn discovery_needs_pump(&self, adapter: &BrowseAdapter, input: &BrowseRosterInput<'_>) -> bool {
+        let seat_seated = matches!(input.seat, plx_plex::plex::session::Seat::Seated { .. });
         if self.session_generation != input.visible_generation || self.current_sid != input.keys.current()
-            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled { return true; }
+            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled
+            || self.roster_seat_seated != seat_seated { return true; }
         if adapter.src_result.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return true;
         }
@@ -2817,7 +2823,7 @@ impl BrowseState {
             .iter()
             .map(|sec| sec.src != source || list.iter().any(|(key, _, _)| *key == sec.key))
             .collect();
-        if keep.iter().any(|&k| !k) {
+        let mut old_to_new: Vec<Option<usize>> = if keep.iter().any(|&k| !k) {
             let mut old_to_new = Vec::with_capacity(keep.len());
             let mut next_idx = 0usize;
             for &k in &keep {
@@ -2849,13 +2855,14 @@ impl BrowseState {
             let mapped_cur = old_to_new.get(prev_cur).copied().flatten();
             cur_survived = mapped_cur.is_some();
             self.cur = mapped_cur.unwrap_or(0);
-            self.epoch = self.epoch.wrapping_add(1);
-            self.bump_gen();
-            self.hubs_on_epoch_prune(&old_to_new);
             mutated = true;
             pruned = true;
-        }
+            old_to_new
+        } else {
+            (0..self.sections.len()).map(Some).collect()
+        };
 
+        let mut kind_changed = Vec::new();
         for &(key, ref title, kind) in &list {
             if let Some(idx) = self.sections.iter().position(|sec| sec.src == source && sec.key == key) {
                 if self.sections[idx].title != *title {
@@ -2865,11 +2872,20 @@ impl BrowseState {
                 if self.sections[idx].kind != kind {
                     self.sections[idx].kind = kind;
                     self.states[idx] = SecState::default();
-                    self.bump_gen();
-                    self.hubs_on_kind_change(idx);
+                    kind_changed.push(idx);
+                    for slot in &mut old_to_new {
+                        if *slot == Some(idx) {
+                            *slot = None;
+                        }
+                    }
                     mutated = true;
                 }
             }
+        }
+        if pruned || !kind_changed.is_empty() {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.bump_gen();
+            self.hubs_on_epoch_prune(&old_to_new);
         }
 
         let first_fresh = self.sections.len();
@@ -2892,9 +2908,13 @@ impl BrowseState {
             return;
         }
         self.resolve_pins_from(session, user);
-        if pruned || self.cur() >= first_fresh {
-            let visiting = pruned && cur_survived && !prev_was_pinned;
+        if pruned || self.cur() >= first_fresh || kind_changed.contains(&self.cur()) {
+            let visiting =
+                (pruned || kind_changed.contains(&self.cur())) && cur_survived && !prev_was_pinned;
             self.repoint_cur(visiting);
+        }
+        for &index in &kind_changed {
+            self.seed_saved_view(index);
         }
         for index in first_fresh..self.sections.len() {
             self.seed_saved_view(index);
@@ -2910,23 +2930,22 @@ impl BrowseState {
         existing: &[plx_plex::plex::session::CachedServerCatalog],
     ) -> Option<Vec<plx_plex::plex::session::CachedServerCatalog>> {
         use plx_plex::plex::session::{CachedSection, CachedServerCatalog};
-        use std::collections::BTreeMap;
+        use std::collections::HashSet;
 
         if !self.session_settled || self.sources.is_empty() {
             return None;
         }
         let can_prune = self.sources.iter().any(|s| s.sections_done)
             && self.sources.iter().all(|s| !s.machine_id.is_empty());
-        let mut by_machine: BTreeMap<String, CachedServerCatalog> = BTreeMap::new();
-        if !can_prune {
-            for entry in existing {
-                if !entry.machine_id.is_empty() {
-                    by_machine.insert(entry.machine_id.clone(), entry.clone());
-                }
-            }
-        }
-        for (idx, source) in self.sources.iter().enumerate() {
-            if source.machine_id.is_empty() {
+
+        let mut ranked: Vec<usize> = (0..self.sources.len()).collect();
+        ranked.sort_by_key(|&idx| (source_rank(Some(self.sources[idx].verdict()), self.sources[idx].sid), idx));
+
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for idx in ranked {
+            let source = &self.sources[idx];
+            if source.machine_id.is_empty() || !seen.insert(source.machine_id.as_str()) {
                 continue;
             }
             let prev = existing.iter().find(|e| e.machine_id == source.machine_id);
@@ -2949,19 +2968,21 @@ impl BrowseState {
                 .map(|&(_, count)| count)
                 .or_else(|| prev.and_then(|e| e.live_tv_channels));
             if !sections.is_empty() || live_tv_channels.is_some() {
-                by_machine.insert(
-                    source.machine_id.clone(),
-                    CachedServerCatalog {
-                        machine_id: source.machine_id.clone(),
-                        sections,
-                        live_tv_channels,
-                    },
-                );
-            } else if can_prune {
-                by_machine.remove(&source.machine_id);
+                out.push(CachedServerCatalog {
+                    machine_id: source.machine_id.clone(),
+                    sections,
+                    live_tv_channels,
+                });
             }
         }
-        let out: Vec<CachedServerCatalog> = by_machine.into_values().collect();
+        if !can_prune {
+            for entry in existing {
+                if !entry.machine_id.is_empty() && seen.insert(entry.machine_id.as_str()) {
+                    out.push(entry.clone());
+                }
+            }
+        }
+        let out = plx_plex::plex::session::normalize_server_catalog(out);
         if out == existing {
             None
         } else {
@@ -2973,7 +2994,7 @@ impl BrowseState {
     pub fn catalog_stamp(&self) -> (u32, u32, usize, usize) {
         (
             self.sections_gen,
-            self.gen,
+            self.src_facts_gen,
             self.sources.len(),
             self.sources.iter().filter(|s| s.sections_done).count(),
         )
@@ -3260,8 +3281,10 @@ impl BrowseState {
     pub fn sync_roster_owned(&mut self, input: &BrowseRosterInput<'_>) -> RosterSync {
         self.preference_writes.prepare(input.session, input.tenure);
         let keys = input.keys;
+        let seat_seated = matches!(input.seat, plx_plex::plex::session::Seat::Seated { .. });
         let session_changed = self.session_generation != input.visible_generation
-            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled;
+            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled
+            || self.roster_seat_seated != seat_seated;
         if self.roster_profile_key != input.profile_key {
             self.roster_profile_key.clear();
             self.roster_profile_key.push_str(input.profile_key);
@@ -3274,6 +3297,7 @@ impl BrowseState {
             self.profile_key.push_str(input.profile_key);
         }
         self.session_settled = input.settled;
+        self.roster_seat_seated = seat_seated;
         let live_tv_changed = self.live_tv_channels != input.live_tv_channels
             || self.live_tv_source != input.live_tv_source;
         let retire_adapter = self.sources.iter().any(|source| !keys.slots().any(|sid| sid == source.sid));
@@ -3385,52 +3409,45 @@ impl BrowseState {
             plx_base::eventlog::log(&format!("browse: roster now {} source(s)", self.sources.len()));
         }
         if input.settled {
-            let stamp = plx_plex::plex::session::account_stamp(input.session);
-            if !stamp.is_empty() {
-                let seat = plx_plex::plex::session::Seat::Seated {
-                    user: input.profile_key.to_owned(),
-                    stamp,
-                };
-                let catalog = plx_plex::plex::session::stored_server_catalog(input.session, &seat);
-                if !catalog.is_empty() {
-                    let first_seeded = self.sections.len();
-                    for (src_idx, source) in self.sources.iter().enumerate() {
-                        if source.sections_done
-                            || source.machine_id.is_empty()
-                            || self.sections.iter().any(|sec| sec.src == src_idx)
-                        {
+            let catalog = plx_plex::plex::session::stored_server_catalog(input.session, input.seat);
+            if !catalog.is_empty() {
+                let first_seeded = self.sections.len();
+                for (src_idx, source) in self.sources.iter().enumerate() {
+                    if source.sections_done
+                        || source.machine_id.is_empty()
+                        || self.sections.iter().any(|sec| sec.src == src_idx)
+                    {
+                        continue;
+                    }
+                    let Some(entry) = catalog.iter().find(|c| c.machine_id == source.machine_id) else {
+                        continue;
+                    };
+                    for sec in &entry.sections {
+                        let Some(kind) = SecKind::from_wire(&sec.kind) else { continue };
+                        if self.sections.iter().any(|s| s.src == src_idx && s.key == sec.key) {
                             continue;
                         }
-                        let Some(entry) = catalog.iter().find(|c| c.machine_id == source.machine_id) else {
-                            continue;
-                        };
-                        for sec in &entry.sections {
-                            let Some(kind) = SecKind::from_wire(&sec.kind) else { continue };
-                            if self.sections.iter().any(|s| s.src == src_idx && s.key == sec.key) {
-                                continue;
-                            }
-                            self.sections.push(BrowseSection {
-                                src: src_idx,
-                                key: sec.key,
-                                title: sec.title.clone(),
-                                kind,
-                                count: -1,
-                                pinned: false,
-                            });
-                            self.states.push(SecState::default());
-                        }
+                        self.sections.push(BrowseSection {
+                            src: src_idx,
+                            key: sec.key,
+                            title: sec.title.clone(),
+                            kind,
+                            count: -1,
+                            pinned: false,
+                        });
+                        self.states.push(SecState::default());
                     }
-                    if self.sections.len() > first_seeded {
-                        self.resolve_pins_from(input.session, input.profile_key);
-                        if self.cur() >= first_seeded {
-                            self.repoint_cur(false);
-                        }
-                        for index in first_seeded..self.sections.len() {
-                            self.seed_saved_view(index);
-                        }
-                        self.bump_sections_gen();
-                        changed = true;
+                }
+                if self.sections.len() > first_seeded {
+                    self.resolve_pins_from(input.session, input.profile_key);
+                    if self.cur() >= first_seeded {
+                        self.repoint_cur(false);
                     }
+                    for index in first_seeded..self.sections.len() {
+                        self.seed_saved_view(index);
+                    }
+                    self.bump_sections_gen();
+                    changed = true;
                 }
             }
         }
@@ -4228,10 +4245,12 @@ fn ensure_sections_with(
     );
     let session = plx_plex::plex::session::peek();
     let profile_key = plx_plex::plex::session::current_profile_key();
+    let seat = plx_plex::plex::session::current_seat();
     let input = BrowseRosterInput { tenure: 0,
         keys: &keys, session: &session,
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+        seat: &seat,
         live_tv_channels: 0,
         live_tv_source: None,
     };
@@ -4606,10 +4625,12 @@ pub fn queue_discovery_for_owner_test(
         plx_plex::plex::server_facts_gen(), plx_plex::plex::server_ids(),
         plx_plex::plex::client_for, plx_plex::plex::server_facts, plx_plex::plex::server_probe_result);
     let session = plx_plex::plex::session::peek();
+    let seat = plx_plex::plex::session::current_seat();
     let _ = state.sync_roster_owned(&BrowseRosterInput { tenure: 0,
         keys: &keys, session: &session, visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
+        seat: &seat,
         live_tv_channels: 0,
         live_tv_source: None,
     });

@@ -153,7 +153,7 @@ impl MarkerAccessRunner {
     /// Keep a changed answer with the profile it was read for, so the next start shows it from the first frame.
     fn remember(changed: Option<MarkerAccess>) {
         let Some(grants) = changed else { return };
-        super::keep_capability("marker grants", move |write| plx_plex::plex::session::persist_profile_grants(write, grants));
+        let _ = super::keep_capability("marker grants", move |write| plx_plex::plex::session::persist_profile_grants(write, grants));
     }
     pub fn poll(
         &mut self,

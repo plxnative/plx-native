@@ -89,7 +89,7 @@ pub struct CachedServerCatalog {
     pub live_tv_channels: Option<u32>,
 }
 
-fn normalize_server_catalog(entries: Vec<CachedServerCatalog>) -> Vec<CachedServerCatalog> {
+pub fn normalize_server_catalog(entries: Vec<CachedServerCatalog>) -> Vec<CachedServerCatalog> {
     let mut seen_machines = HashSet::new();
     let mut out = Vec::new();
     for mut entry in entries {

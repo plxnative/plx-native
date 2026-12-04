@@ -313,12 +313,14 @@ struct Source {
     /// Consecutive failed lineup reads, which set the next wait ([`Source::backoff`]).
     strikes: u32,
     presence: LiveTvPresence,
+    /// Suppresses Frame-0 re-seeding after a grant revocation on this slot until reset.
+    seed_suppressed: bool,
 }
 impl Source {
     fn new(sid: ServerId, key: Option<ClientKey>) -> Self {
         Self { sid, key, adapter: Arc::new(Default::default()), request: 0, guides: Vec::new(),
             reading_grid: None, answered: false, complete: false, failed: false, retry_cd: 0, strikes: 0,
-            presence: LiveTvPresence::new() }
+            presence: LiveTvPresence::new(), seed_suppressed: false }
     }
     fn total_channels(&self) -> u32 {
         self.guides.iter().map(|g| g.channels.len() as u32).sum()
@@ -429,31 +431,36 @@ impl LiveTvState {
             match self.sources.iter_mut().find(|s| s.sid == sid) {
                 Some(s) if s.key != key => {
                     let (was, now) = (s.key, key);
-                    // Who is asking, not which token or which connection: a different grant (a revocation, a
-                    // profile switch) or a lost client is another asker, so what it was shown is dropped. A
-                    // retoken keeps the identity and a re-point is the same server on a new client: the lineup
-                    // stays on screen (the Live TV pill and every pill after it sit on it) while it is read
-                    // again, and only a definitive answer replaces it.
-                    let same_asker = was.zip(now).is_some_and(|(was, now)| was.grant == now.grant);
-                    let held = if same_asker { std::mem::take(&mut s.guides) } else { Vec::new() };
-                    let held_presence = if same_asker {
+                    // Who is asking, not which token or which endpoint: a same-client grant move
+                    // (a revocation, a profile switch) or a lost key (`now.is_none()`) is another
+                    // asker, so what it was shown is dropped and Frame-0 seeding stays suppressed until
+                    // reset. Both a same-client retoken (`was.grant == now.grant`) and a live-to-live
+                    // endpoint re-point (`was.instance != now.instance`, where `register_lazy` builds
+                    // a fresh `Client` with a new `instance_gen` and `grant_epoch`) keep the lineup
+                    // and visible presence while re-running discovery.
+                    let repointed = was.zip(now).is_some_and(|(was, now)| was.instance != now.instance);
+                    let keep_lineup = was.zip(now).is_some_and(|(was, now)| was.grant == now.grant || repointed);
+                    let revoking = was.is_some() && !keep_lineup;
+                    let held = if keep_lineup { std::mem::take(&mut s.guides) } else { Vec::new() };
+                    let held_presence = if keep_lineup {
                         std::mem::replace(&mut s.presence, LiveTvPresence::new())
                     } else {
                         step_presence(s, PresenceEvent::Revoked);
                         LiveTvPresence::new()
                     };
-                    let repointed = was.zip(now).is_some_and(|(was, now)| was.instance != now.instance);
                     let (answered, failed) = (s.answered, s.failed);
-                    if same_asker && !repointed {
+                    if keep_lineup && !repointed {
                         s.key = now;
                         s.guides = held;
                         s.presence = held_presence;
                     } else {
+                        let prev_suppressed = s.seed_suppressed;
                         *s = Source::new(sid, key);
                         s.guides = held;
                         s.presence = held_presence;
-                        s.answered = same_asker && answered;
-                        s.failed = same_asker && failed;
+                        s.answered = keep_lineup && answered;
+                        s.failed = keep_lineup && failed;
+                        s.seed_suppressed = if keep_lineup { prev_suppressed } else { prev_suppressed || revoking };
                     }
                     dirty = true;
                 }
@@ -462,8 +469,10 @@ impl LiveTvState {
             }
         }
         for s in &mut self.sources {
-            if let Some(&(_, channels)) = input.seeded.iter().find(|&&(sid, _)| sid == s.sid) {
-                dirty |= step_presence(s, PresenceEvent::Seed(channels));
+            if s.key.is_some() && !s.seed_suppressed {
+                if let Some(&(_, channels)) = input.seeded.iter().find(|&&(sid, _)| sid == s.sid) {
+                    dirty |= step_presence(s, PresenceEvent::Seed(channels));
+                }
             }
             s.retry_cd = s.retry_cd.saturating_sub(1);
             for guide in &mut s.guides { guide.retry_cd = guide.retry_cd.saturating_sub(1); }

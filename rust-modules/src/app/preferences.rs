@@ -15,13 +15,16 @@ use std::sync::mpsc::Sender;
 /// wrote from the frame). The profile is captured here, on the main thread, and the write is refused on the worker if the
 /// seat, the credentials or the tenure moved in between, so an answer can never land on another profile's record.
 pub(crate) fn keep_capability(what: &'static str,
-    persist: impl FnOnce(&plx_plex::plex::session::ProfileWrite) -> bool + Send + 'static) {
-    let Some(write) = plx_plex::plex::session::ProfileWrite::capture() else { return };
-    let _ = plx_base::storage_worker::submit_retained(move || {
-        if !persist(&write) {
+    persist: impl FnOnce(&plx_plex::plex::session::ProfileWrite) -> bool + Send + 'static)
+    -> Option<plx_base::storage_worker::TypedTicket<bool>> {
+    let write = plx_plex::plex::session::ProfileWrite::capture()?;
+    Some(plx_base::storage_worker::submit_retained(move || {
+        let ok = persist(&write);
+        if !ok {
             plx_base::eventlog::log(&format!("capability: {what} not kept: the write was refused"));
         }
-    });
+        ok
+    }))
 }
 
 /// The one place a Settings pick meets the write door: each row's own `SETTINGS` policy

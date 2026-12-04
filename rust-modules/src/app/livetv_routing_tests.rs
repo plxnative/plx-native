@@ -1112,3 +1112,70 @@ fn onboarding_and_favorite_libraries_expose_live_tv_from_frame_zero_and_toggle_c
     plx_media::route::unseed_memory_for_test::<RecentChannelEntry>();
     plx_plex::plex::reset_servers_for_test();
 }
+
+#[test]
+fn ended_grant_or_stream_disallowed_slot_is_not_reseeded_for_live_tv() {
+    use plx_plex::plex::session::{prefs::put_own_server_catalog, CachedServerCatalog};
+
+    let _serial = plx_base::testlock::serial();
+    let session_guard = plx_plex::plex::session::TempSession::new("livetv-regrade-no-reseed");
+    session_guard.seated("", "tok-initial");
+    assert!(plx_plex::plex::session::update(|cur| {
+        let mut next = cur.clone();
+        next.client_id = "cid-regrade".into();
+        let s = plx_plex::plex::session::account_stamp(&next);
+        assert!(put_own_server_catalog(
+            &mut next.prefs.profile_prefs,
+            "",
+            &s,
+            vec![CachedServerCatalog {
+                machine_id: "mac-regrade".into(),
+                sections: Vec::new(),
+                live_tv_channels: Some(16),
+            }],
+        ));
+        Some(next)
+    }));
+
+    plx_plex::plex::reset_servers_for_test();
+    let sid = plx_plex::plex::register_for_test("mac-regrade", "127.0.0.1", 9, "tok-plain", "cid-regrade");
+
+    let mut owner = crate::app::runtime_owners::Harness::new(|| 1_000);
+    {
+        let mut bridge = owner.bridge();
+        bridge.livetv_pump();
+        assert!(bridge.livetv_available(), "active slot seeds Live TV availability on Frame 0");
+    }
+
+    // Revoking via empty key / regrade clears stream_allowed and key -> Bridge::seeded_live_tv
+    // yields nothing and LiveTvState::pump drops visibility even with cached catalog still on disk.
+    plx_plex::plex::revoke_for_profile_switch();
+    {
+        let mut bridge = owner.bridge();
+        bridge.livetv_pump();
+        assert!(!bridge.livetv_available(), "revoked slot must not re-seed Live TV on the same tick");
+        assert_eq!(bridge.livetv_view().presence_channels(), 0);
+        // Pump again with stream_allowed == false (even if a synthetic ClientKeys keeps a key):
+        let disallowed = plx_plex::plex::ClientKeys::captured(
+            sid,
+            1,
+            1,
+            [(
+                sid,
+                Some(plx_plex::plex::ClientKey { instance: 99, token: 99, grant: 99 }),
+                plx_plex::plex::ClientFacts {
+                    machine_id: "mac-regrade".into(),
+                    described: None,
+                    source: None,
+                    stream_allowed: false,
+                },
+            )],
+        );
+        assert!(
+            Bridge::seeded_live_tv(&disallowed).is_empty(),
+            "Bridge::seeded_live_tv must skip slots with stream_allowed == false"
+        );
+    }
+
+    plx_plex::plex::reset_servers_for_test();
+}

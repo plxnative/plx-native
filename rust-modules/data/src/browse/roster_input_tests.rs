@@ -13,7 +13,7 @@ fn fill(keys: &mut ClientKeys, current: ServerId, facts: Option<&'static plx_ple
         |_| None, |_| facts, |_| None);
 }
 fn input<'a>(keys: &'a ClientKeys, session: &'a plx_plex::plex::session::Session) -> BrowseRosterInput<'a> {
-    BrowseRosterInput { tenure: 0, keys, session, visible_generation: 0, settled: false, profile_key: "profile", live_tv_channels: 0, live_tv_source: None }
+    BrowseRosterInput { tenure: 0, keys, session, visible_generation: 0, settled: false, profile_key: "profile", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 0, live_tv_source: None }
 }
 
 #[test]
@@ -155,6 +155,7 @@ fn settled_input<'a>(
     keys: &'a ClientKeys,
     session: &'a plx_plex::plex::session::Session,
     profile_key: &'a str,
+    seat: &'a plx_plex::plex::session::Seat,
 ) -> BrowseRosterInput<'a> {
     BrowseRosterInput {
         tenure: 0,
@@ -163,8 +164,16 @@ fn settled_input<'a>(
         visible_generation: 0,
         settled: true,
         profile_key,
+        seat,
         live_tv_channels: 0,
         live_tv_source: None,
+    }
+}
+
+fn seated_owner(session: &plx_plex::plex::session::Session, user: &str) -> plx_plex::plex::session::Seat {
+    plx_plex::plex::session::Seat::Seated {
+        user: user.to_owned(),
+        stamp: plx_plex::plex::session::account_stamp(session),
     }
 }
 
@@ -210,7 +219,8 @@ fn sync_roster_seeds_sections_from_cached_server_catalog_on_frame_zero_and_still
     let keys = keys_with_machine("m1");
     let mut store = BrowseStore::default();
     let mut snapshot = view::DirectorySnapshot::default();
-    let inp = settled_input(&keys, &session, "");
+    let seat = seated_owner(&session, "");
+    let inp = settled_input(&keys, &session, "", &seat);
 
     store.capture_directory(&mut snapshot, &inp);
     let view = snapshot.view();
@@ -252,7 +262,8 @@ fn live_sections_matching_seed_do_not_bump_sections_gen_and_transient_failure_ke
     );
     let keys = keys_with_machine("m1");
     let mut state = BrowseState::default();
-    state.sync_roster_owned(&settled_input(&keys, &session, ""));
+    let seat = seated_owner(&session, "");
+    state.sync_roster_owned(&settled_input(&keys, &session, "", &seat));
     let sec_gen_after_seed = state.sections_gen();
     let tabs_gen_after_seed = state.tabs_gen();
 
@@ -296,7 +307,8 @@ fn live_sections_reconcile_renames_additions_and_stale_deletions_cleanly() {
     );
     let keys = keys_with_machine("m1");
     let mut state = BrowseState::default();
-    state.sync_roster_owned(&settled_input(&keys, &session, ""));
+    let seat = seated_owner(&session, "");
+    state.sync_roster_owned(&settled_input(&keys, &session, "", &seat));
     state.set_cur(1); // OldShows (will be deleted); left will contain index 0 (key 1).
     let gen_before = state.sections_gen();
 
@@ -355,7 +367,8 @@ fn export_server_catalog_merges_settled_halves_prunes_removed_servers_and_dedupl
 
     let mut state = BrowseState::default();
     let keys_two = make_keys(true);
-    state.sync_roster_owned(&settled_input(&keys_two, &session, ""));
+    let seat = seated_owner(&session, "");
+    state.sync_roster_owned(&settled_input(&keys_two, &session, "", &seat));
 
     // Before sections_done: preserves cached sections + removed server, updates landed Live TV count only.
     assert_eq!(state.export_server_catalog(&[], &existing), None, "nothing changed yet");
@@ -377,7 +390,7 @@ fn export_server_catalog_merges_settled_halves_prunes_removed_servers_and_dedupl
     // Also verify BrowseStore forwarding.
     let mut store = BrowseStore::default();
     let mut snap = view::DirectorySnapshot::default();
-    store.capture_directory(&mut snap, &settled_input(&keys_two, &session, ""));
+    store.capture_directory(&mut snap, &settled_input(&keys_two, &session, "", &seat));
     assert_eq!(store.export_server_catalog(&[(s0, 15)], &existing), Some(after_live));
 }
 
@@ -418,7 +431,8 @@ fn reconcile_prune_preserves_unpinned_current_section() {
     );
     let keys = keys_with_machine("m1");
     let mut state = BrowseState::default();
-    state.sync_roster_owned(&settled_input(&keys, &session, ""));
+    let seat = seated_owner(&session, "");
+    state.sync_roster_owned(&settled_input(&keys, &session, "", &seat));
     state.set_cur(1);
     assert!(!state.sections()[1].pinned);
 
@@ -435,4 +449,129 @@ fn reconcile_prune_preserves_unpinned_current_section() {
     );
     assert_eq!(state.cur(), 1);
     assert_eq!(state.sections()[state.cur()].key, 2);
+}
+
+#[test]
+fn unseated_boot_does_not_seed_owner_server_catalog() {
+    use plx_plex::plex::session::prefs::put_own_server_catalog;
+    use plx_plex::plex::session::{CachedSection, CachedServerCatalog, Seat, Session};
+
+    let mut session = Session { client_id: "cid".into(), account_token: "acct".into(), ..Default::default() };
+    let stamp = plx_plex::plex::session::account_stamp(&session);
+    assert!(put_own_server_catalog(
+        &mut session.prefs.profile_prefs,
+        "",
+        &stamp,
+        vec![CachedServerCatalog {
+            machine_id: "m1".into(),
+            sections: vec![
+                CachedSection { key: 1, title: "Owner Movies".into(), kind: "movie".into() },
+                CachedSection { key: 2, title: "Owner Shows".into(), kind: "show".into() },
+            ],
+            live_tv_channels: Some(9),
+        }],
+    ));
+    let keys = keys_with_machine("m1");
+    let adapter = Arc::new(BrowseAdapter::default());
+    let mut state = BrowseState::default();
+
+    // Unseated boot with empty profile_key and settled=true must NOT fabricate owner Seat::Seated.
+    let unseated_inp = settled_input(&keys, &session, "", &Seat::Unseated);
+    let sync = state.sync_roster_owned(&unseated_inp);
+    assert!(sync.changed);
+    assert!(state.sections().is_empty(), "unseated boot must seed zero sections from owner's cache");
+
+    // Once actually seated as owner (same profile_key=""), discovery_needs_pump wakes and seeds.
+    let seat = seated_owner(&session, "");
+    let seated_inp = settled_input(&keys, &session, "", &seat);
+    assert!(state.discovery_needs_pump(&adapter, &seated_inp));
+    state.sync_roster_owned(&seated_inp);
+    assert_eq!(state.sections().len(), 2, "seated owner must seed both cached sections");
+}
+
+#[test]
+fn export_orders_household_first_normalizes_bounds_and_keeps_catalog_stamp_stable() {
+    use plx_plex::plex::session::prefs::put_own_server_catalog;
+    use plx_plex::plex::session::{CachedServerCatalog, Session};
+    use plx_plex::plex::{ClientFacts, ClientKey, ServerFacts};
+
+    let mut session = Session { client_id: "cid".into(), account_token: "acct".into(), ..Default::default() };
+    let shared_sid = ServerId::from_raw(61);
+    let owned_sid = ServerId::from_raw(62);
+    static SHARED_FACTS: ServerFacts = ServerFacts {
+        name: String::new(),
+        handle: String::new(),
+        owned: false,
+        home: false,
+        owner_id: 2,
+    };
+    static OWNED_FACTS: ServerFacts = ServerFacts {
+        name: String::new(),
+        handle: String::new(),
+        owned: true,
+        home: true,
+        owner_id: 1,
+    };
+    // Deliberately make shared machine_id sort alphabetically BEFORE household machine_id.
+    let keys = ClientKeys::captured(
+        owned_sid,
+        1,
+        1,
+        [
+            (
+                shared_sid,
+                Some(ClientKey { instance: 1, token: 1, grant: 1 }),
+                ClientFacts {
+                    machine_id: "a-shared".into(),
+                    described: Some(&SHARED_FACTS),
+                    source: None,
+                    stream_allowed: true,
+                },
+            ),
+            (
+                owned_sid,
+                Some(ClientKey { instance: 2, token: 1, grant: 1 }),
+                ClientFacts {
+                    machine_id: "z-household".into(),
+                    described: Some(&OWNED_FACTS),
+                    source: None,
+                    stream_allowed: true,
+                },
+            ),
+        ],
+    );
+
+    let mut state = BrowseState::default();
+    let seat = seated_owner(&session, "");
+    state.sync_roster_owned(&settled_input(&keys, &session, "", &seat));
+
+    // Oversized title (> 96B) normalizes on export so storing it once yields None on the next check.
+    let long_title = "A".repeat(140);
+    state.reconcile_sections_for_test(0, Some(vec![(1, "Shared".into(), SecKind::Movie)]), &session, "");
+    state.reconcile_sections_for_test(1, Some(vec![(2, long_title, SecKind::Show)]), &session, "");
+
+    let exported = state
+        .export_server_catalog(&[(owned_sid, 12)], &[])
+        .expect("normalized export should be emitted");
+    assert_eq!(exported.len(), 2);
+    assert_eq!(exported[0].machine_id, "z-household", "household server must come before shared server");
+    assert_eq!(exported[1].machine_id, "a-shared");
+    assert!(
+        exported[0].sections[0].title.len() <= plx_plex::plex::session::prefs::SERVER_CATALOG_TITLE_MAX_BYTES,
+        "exported title must match normalized storage cap"
+    );
+
+    let stamp = plx_plex::plex::session::account_stamp(&session);
+    assert!(put_own_server_catalog(&mut session.prefs.profile_prefs, "", &stamp, exported));
+    let stored: &[CachedServerCatalog] = plx_plex::plex::session::stored_server_catalog(&session, &seat);
+    assert_eq!(
+        state.export_server_catalog(&[(owned_sid, 12)], stored),
+        None,
+        "export must match normalized stored catalog and not re-trigger IO"
+    );
+
+    // Query/section navigation changes (`set_cur` bumps `self.gen`) must NOT bust `catalog_stamp()`.
+    let stamp_before = state.catalog_stamp();
+    state.set_cur(1);
+    assert_eq!(state.catalog_stamp(), stamp_before, "section switch/query gen must not change catalog_stamp");
 }

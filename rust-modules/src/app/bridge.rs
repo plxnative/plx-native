@@ -97,6 +97,7 @@ struct BrowseContext {
     tenure: u64,
     settled: bool,
     profile_key: String,
+    seat: plx_plex::plex::session::Seat,
     live_tv_channels: usize,
     live_tv_source: Option<plx_plex::plex::ServerId>,
 }
@@ -117,6 +118,7 @@ impl BrowseContext {
             tenure,
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: plx_plex::plex::session::current_profile_key(),
+            seat: plx_plex::plex::session::current_seat(),
             live_tv_channels,
             live_tv_source,
         }
@@ -126,6 +128,7 @@ impl BrowseContext {
         plx_data::browse::BrowseRosterInput { tenure: self.tenure,
             keys, session: &self.session, visible_generation: self.visible_generation,
             settled: self.settled, profile_key: &self.profile_key,
+            seat: &self.seat,
             live_tv_channels: self.live_tv_channels,
             live_tv_source: self.live_tv_source,
         }
@@ -663,9 +666,11 @@ pub(crate) struct BridgeRetained {
     /// Last server catalog inputs observed (`(tenure, visible_gen, user, stamp, browse_stamp, live_definitive)`),
     /// skipping catalog export and `Session` lookups on steady frames.
     last_catalog_check: Option<(u64, u64, String, String, (u32, u32, usize, usize), Vec<(plx_plex::plex::ServerId, u32)>)>,
-    /// Last server catalog snapshot enqueued for off-thread persistence (`(tenure, stamp, user, catalog)`),
-    /// deduplicating frame-rate writes while the storage worker finishes saving.
+    /// Last server catalog snapshot confirmed persisted (`(tenure, stamp, user, catalog)`),
+    /// deduplicating frame-rate writes once saved.
     last_catalog_written: Option<(u64, String, String, Vec<plx_plex::plex::session::CachedServerCatalog>)>,
+    /// In-flight server catalog persistence ticket awaiting confirmation (`Ok(true)`) before latching `last_catalog_written`.
+    pending_catalog_write: Option<(u64, String, String, Vec<plx_plex::plex::session::CachedServerCatalog>, plx_base::storage_worker::TypedTicket<bool>)>,
 
     /// The open Player HUD page's channel and what it was last sent ([`Bridge::huds_publish`]).
     huds_pages: Vec<(std::sync::mpsc::Sender<plx_screens::hud_settings::HudList>, u64, Option<bool>)>,
@@ -1000,7 +1005,9 @@ impl BridgeRetained {
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
             keys: &Default::default(), session: &init.persisted,
-            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None,
+            visible_generation: 0, settled: false, profile_key: "",
+            seat: &plx_plex::plex::session::Seat::Unseated,
+            live_tv_channels: 0, live_tv_source: None,
         });
 
         let (mut runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, shell, init, session_adapter, consent,
@@ -1096,6 +1103,7 @@ impl BridgeRetained {
             seat_watch: SeatWatch::new(),
             last_catalog_check: None,
             last_catalog_written: None,
+            pending_catalog_write: None,
 
             huds_pages: Vec::new(),
             huds_profile_seated: false,
@@ -2304,7 +2312,7 @@ impl Bridge<'_> {
             return Vec::new();
         }
         keys.slots()
-            .filter(|sid| *sid != plx_plex::plex::ServerId::UNSET)
+            .filter(|sid| *sid != plx_plex::plex::ServerId::UNSET && keys.stream_allowed(*sid))
             .filter_map(|sid| {
                 let machine = keys.machine_of(sid)?;
                 let count = catalog
@@ -2317,6 +2325,17 @@ impl Bridge<'_> {
     }
 
     fn persist_server_catalog_if_changed(&mut self) {
+        if let Some((pt, ps, pu, pc, ticket)) = self.retained.pending_catalog_write.take() {
+            match ticket.try_recv() {
+                Ok(true) => {
+                    self.retained.last_catalog_written = Some((pt, ps, pu, pc));
+                }
+                Ok(false) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.retained.pending_catalog_write = Some((pt, ps, pu, pc, ticket));
+                }
+            }
+        }
         let Some(session) = plx_plex::plex::session::peek_settled() else {
             return;
         };
@@ -2343,14 +2362,6 @@ impl Bridge<'_> {
             }
             slice.to_vec()
         };
-        self.retained.last_catalog_check = Some((
-            tenure,
-            visible_gen,
-            user.clone(),
-            stamp.clone(),
-            browse_stamp,
-            live_definitive.clone(),
-        ));
         let existing = plx_plex::plex::session::stored_server_catalog(&session, &seat);
         let Some(catalog) = self
             .stores
@@ -2358,6 +2369,14 @@ impl Bridge<'_> {
             .borrow()
             .export_server_catalog(&live_definitive, existing)
         else {
+            self.retained.last_catalog_check = Some((
+                tenure,
+                visible_gen,
+                user.clone(),
+                stamp.clone(),
+                browse_stamp,
+                live_definitive,
+            ));
             return;
         };
         if let Some((prev_tenure, prev_stamp, prev_user, prev_catalog)) = &self.retained.last_catalog_written {
@@ -2366,14 +2385,40 @@ impl Bridge<'_> {
                 && prev_user == user
                 && prev_catalog == &catalog
             {
+                self.retained.last_catalog_check = Some((
+                    tenure,
+                    visible_gen,
+                    user.clone(),
+                    stamp.clone(),
+                    browse_stamp,
+                    live_definitive,
+                ));
                 return;
             }
         }
-        self.retained.last_catalog_written =
-            Some((tenure, stamp.clone(), user.clone(), catalog.clone()));
-        super::preferences::keep_capability("server catalog", move |write| {
+        if let Some((pt, ps, pu, pc, _)) = &self.retained.pending_catalog_write {
+            if *pt == tenure && ps == stamp && pu == user && pc == &catalog {
+                return;
+            }
+        }
+        if self.retained.pending_catalog_write.is_some() {
+            return;
+        }
+        self.retained.last_catalog_check = Some((
+            tenure,
+            visible_gen,
+            user.clone(),
+            stamp.clone(),
+            browse_stamp,
+            live_definitive,
+        ));
+        let enqueued = catalog.clone();
+        if let Some(ticket) = super::preferences::keep_capability("server catalog", move |write| {
             plx_plex::plex::session::persist_profile_server_catalog(write, catalog)
-        });
+        }) {
+            self.retained.pending_catalog_write =
+                Some((tenure, stamp.clone(), user.clone(), enqueued, ticket));
+        }
     }
 
     /// A live channel's plan landed: note the channel it asked for. The landing is the gate: `pump_play`
