@@ -2293,14 +2293,14 @@ mod repeat_gate_tests {
         let mut gate_jitter = RepeatGate::IDLE;
         let mut t = 0u32;
         let mut count = 0u32;
-        for (i, dt) in [45u32, 60, 52, 48, 55].into_iter().cycle().enumerate() {
+        for (i, gap) in [45u32, 60, 52, 48, 55].into_iter().cycle().enumerate() {
             if t > 2_200 {
                 break;
             }
             if gate_jitter.paced(t, CARD_REPEAT_MS) {
                 count += 1;
             }
-            t += dt + ((i as u32) % 3);
+            t += gap + ((i as u32) % 3);
         }
         assert!((19..=22).contains(&count), "expected ~20 steps over 2.2 s, got {count}");
     }
