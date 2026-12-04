@@ -348,7 +348,7 @@ pub fn in_app_dir(name: &str) -> PathBuf {
 /// `None` — the one platform where the app's payload is not the executable's own directory.
 ///
 /// Structural, not name-based: it asks whether the two directories above the binary are literally
-/// `Contents/MacOS`, which is what makes something a bundle. A `PlxNative.app` renamed by the
+/// `Contents/MacOS`, which is what makes something a bundle. A `Plyn.app` renamed by the
 /// person it was sent to still answers yes; a loose `plxnative-sim` in `target-sim/debug` still
 /// answers no, so the dev loop is untouched.
 ///
