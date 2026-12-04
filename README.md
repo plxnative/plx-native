@@ -153,7 +153,7 @@ appears there as an update. The [nightly builds guide](docs/nightly-builds.md) h
 the versions work and what to do if something goes wrong.
 
 **Without it:** each build is a release of
-[plyn-tv/plx-native-nightly](https://github.com/plyn-tv/plx-native-nightly/releases), and the
+[plyn-tv/plyn-nightly](https://github.com/plyn-tv/plyn-nightly/releases), and the
 newest is always linked from
 [plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json). Install
 it with Dev Manager; a package installed that way does not update itself.
