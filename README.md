@@ -252,7 +252,7 @@ respective owners; where they appear in the app, they identify whose service or 
 
 ## Star history
 
-<a href="https://www.star-history.com/?repos=plxnative%2Fplx-native&type=date&legend=bottom-right">
+<a href="https://www.star-history.com/?repos=plyn-tv%2Fplyn&type=date&legend=bottom-right">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=plyn-tv/plyn&type=date&theme=dark&legend=bottom-right">
     <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=plyn-tv/plyn&type=date&legend=bottom-right">
