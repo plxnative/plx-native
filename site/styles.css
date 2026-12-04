@@ -345,7 +345,7 @@ video::-webkit-media-controls-start-playback-button {
   gap: 8px;
   min-width: 0;
   height: var(--header-item-h);
-  padding: 0 16px 0 14px;
+  padding: 0 12px;
   border-radius: 999px;
   color: var(--text-primary);
   transition: background-color 200ms ease;
@@ -354,13 +354,12 @@ video::-webkit-media-controls-start-playback-button {
   color: var(--text-primary);
   background: var(--color-white-a07);
 }
-/* Frosted-glass PŁYŃ wordmark in the floating header capsule. The subtle
-   -1px optical lift centers the PŁYN letter baseline vertically while leaving
-   headroom for the floating amber acute accent above Ń. */
+/* Compact PŁ monogram mark in the floating header capsule. The subtle -1px
+   optical lift centers the letters vertically beneath the floating amber acute. */
 .brand-wordmark {
   display: block;
-  height: 24px;
-  width: auto;
+  height: 28px;
+  width: 28px;
   transform: translateY(-1px);
   transition: filter 180ms ease;
 }
@@ -2533,7 +2532,8 @@ video::-webkit-media-controls-start-playback-button {
     gap: 6px;
   }
   .brand-wordmark {
-    height: 21px;
+    height: 24px;
+    width: 24px;
   }
   .brand-name {
     display: none;

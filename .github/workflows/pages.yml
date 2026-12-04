@@ -128,7 +128,6 @@ jobs:
           cp site/icons/brand-mark.png _site/icons/brand-mark.png
           cp site/icons/plyn-wordmark.webp _site/icons/plyn-wordmark.webp
           cp site/icons/plyn-wordmark.png _site/icons/plyn-wordmark.png
-          cp site/icons/plyn-wordmark-sm.png _site/icons/plyn-wordmark-sm.png
           cp site/icons/support_me_on_kofi_dark.png _site/icons/support_me_on_kofi_dark.png
 
           cp docs/screenshots/home.jpg _site/docs/screenshots/home.jpg
