@@ -915,6 +915,14 @@
     "value": "Prefer forced",
     "description": "Settings, consent or sign-in UI: a SHORT trailing value shown beside the 'Forced Subtitles' row label (not the picker, which still uses the long settings.audio.prefer_forced string). Keep it a few words in the same grammatical form as its sibling Forced Subtitles values."
   },
+  "settings.audio.automatic_forced": {
+    "value": "Automatic forced subtitles",
+    "description": "Local per-profile setting; short row label for automatically selecting only a forced subtitle matching the current audio."
+  },
+  "settings.audio.automatic_forced.copy": {
+    "value": "Automatically show only forced subtitles matching the audio when a movie or episode starts.",
+    "description": "Settings explanation under the Automatic forced subtitles picker title."
+  },
   "settings.audio.only_forced": {
     "value": "Only forced subtitles",
     "description": "Settings, consent or sign-in UI: settings.audio.only_forced"

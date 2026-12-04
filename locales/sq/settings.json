@@ -194,6 +194,8 @@
   "settings.audio.language": "Gjuha e preferuar e audios",
   "settings.audio.subtitles": "Titrat",
   "settings.audio.subtitle_language": "Gjuha e titrave",
+  "settings.audio.automatic_forced": "Vetëm titra të detyruara automatikisht",
+  "settings.audio.automatic_forced.copy": "Në fillim të një filmi ose episodi, shfaq vetëm titrat e detyruara në gjuhën e audios.",
   "settings.audio.forced_subtitles": "Titrat e detyruara",
   "settings.playback.force_body": "Anashkalon kontrollet e përputhshmërisë së luajtjes dhe përdor gjithmonë cilësinë origjinale. Luajtja mund të mos ketë zë, të shfaqet gabim, të ngrijë ose të rrëzojë aplikacionin. PlxNative nuk do të kalojë automatikisht në luajtje të përputhshme dhe mund të mos rikuperohet butë.\n\nAktivizoje këtë vetëm nëse i kupton këto rreziqe dhe di si ta rinisësh aplikacionin dhe ta kthesh Luajtjen direkte në Automatik.",
   "settings.playback.force_note": "Mbishkrim i avancuar. Luajtja mund të dështojë ose të rrëzohet; rikthimi automatik është joaktiv. Kthehu në Automatik nëse ndodhin probleme.",

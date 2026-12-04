@@ -90,6 +90,8 @@ or an obsolete preference revision cannot replace newer settings.
 Audio **Original** clears the preferred language while enabling automatic selection. Subtitle
 mode offers manual selection, "when audio isn't in the subtitle language", and always; **No preference** clears only the
 subtitle language. The "when audio isn't in the subtitle language" mode shows subtitles when the audio that will play is not in the subtitle language (`route/plan.rs` compares the two).
+**Automatic forced subtitles**, in Audio & subtitles, is a local per-profile setting, off by default. It starts movies and episodes in Forced only, using the language of the audio that plays rather than the account's preferred subtitle language. If there is no compatible embedded forced track, nothing is shown. An explicit subtitle choice for this playback, including Off, still takes precedence. Toggling the setting does not change Plex account preferences.
+
 The Subtitles menu's second row, **Forced only**, is a third remembered state: the next episode shows its forced subtitle in the
 language of the audio that plays (audio that names none uses the language it was chosen in), or
 nothing (never a full track), and switching the audio switches

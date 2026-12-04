@@ -197,6 +197,8 @@
   "settings.audio.language": "Željeni jezik zvučnog zapisa",
   "settings.audio.subtitles": "Titlovi",
   "settings.audio.subtitle_language": "Željeni jezik titlova",
+  "settings.audio.automatic_forced": "Automatski samo prisilni titlovi",
+  "settings.audio.automatic_forced.copy": "Pri pokretanju filma ili epizode prikazuje samo prisilne titlove na jeziku zvuka.",
   "settings.audio.forced_subtitles": "Prisilni titlovi",
   "settings.playback.force_body": "Zaobilazi provjere kompatibilnosti reprodukcije i uvijek koristi izvornu kvalitetu. Reprodukcija može ostati bez zvuka, prikazivati sliku nepravilno, zamrznuti se ili srušiti aplikaciju. PlxNative neće automatski prijeći na kompatibilnu reprodukciju i možda se neće moći pravilno oporaviti.\n\nUključite ovu mogućnost samo ako razumijete rizike i znate ponovno pokrenuti aplikaciju te vratiti izravnu reprodukciju na Automatski.",
   "settings.playback.force_note": "Napredno nadjačavanje. Reprodukcija možda neće raditi ili se aplikacija može srušiti; automatski povratak nije uključen. Ako se pojave problemi, vratite na „Automatski“.",

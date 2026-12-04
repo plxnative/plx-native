@@ -229,6 +229,8 @@
   "settings.audio.prefer_regular.short": "Пераважна звычайныя",
   "settings.audio.prefer_forced": "Аддаваць перавагу прымусовым субцітрам",
   "settings.audio.prefer_forced.short": "Пераважна прымусовыя",
+  "settings.audio.automatic_forced": "Аўтаматычныя прымусовыя субцітры",
+  "settings.audio.automatic_forced.copy": "Пры запуску фільма ці эпізоду паказваюцца толькі прымусовыя субцітры на мове аўдыя.",
   "settings.audio.only_forced": "Толькі прымусовыя субцітры",
   "settings.audio.only_forced.short": "Толькі прымусовыя",
   "settings.audio.only_regular": "Толькі звычайныя субцітры",

@@ -229,6 +229,8 @@
   "settings.audio.prefer_regular.short": "Preferuj niewymuszone",
   "settings.audio.prefer_forced": "Preferuj napisy wymuszone",
   "settings.audio.prefer_forced.short": "Preferuj wymuszone",
+  "settings.audio.automatic_forced": "Automatyczne napisy wymuszone",
+  "settings.audio.automatic_forced.copy": "Po uruchomieniu filmu lub odcinka wyświetlane są tylko napisy wymuszone zgodne z językiem dźwięku.",
   "settings.audio.only_forced": "Tylko napisy wymuszone",
   "settings.audio.only_forced.short": "Tylko wymuszone",
   "settings.audio.only_regular": "Tylko napisy niewymuszone",

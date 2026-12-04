@@ -229,6 +229,8 @@
   "settings.audio.prefer_regular.short": "Сначала обычные",
   "settings.audio.prefer_forced": "Предпочитать принудительные субтитры",
   "settings.audio.prefer_forced.short": "Сначала принудит.",
+  "settings.audio.automatic_forced": "Автоматические форсированные",
+  "settings.audio.automatic_forced.copy": "При запуске фильма или эпизода показываются только форсированные субтитры на языке звука.",
   "settings.audio.only_forced": "Только принудительные субтитры",
   "settings.audio.only_forced.short": "Только принудит.",
   "settings.audio.only_regular": "Только обычные субтитры",

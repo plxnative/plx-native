@@ -223,6 +223,8 @@
   "settings.audio.prefer_regular.short": "Vollständige bevorzugen",
   "settings.audio.prefer_forced": "Erzwungene Untertitel bevorzugen",
   "settings.audio.prefer_forced.short": "Erzwungene bevorzugen",
+  "settings.audio.automatic_forced": "Automatisch nur erzwungene",
+  "settings.audio.automatic_forced.copy": "Beim Start eines Films oder einer Folge werden nur erzwungene Untertitel in der Audiosprache angezeigt.",
   "settings.audio.only_forced": "Nur erzwungene Untertitel",
   "settings.audio.only_forced.short": "Nur erzwungene",
   "settings.audio.only_regular": "Nur vollständige Untertitel",

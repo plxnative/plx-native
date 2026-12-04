@@ -223,6 +223,8 @@
   "settings.audio.prefer_regular.short": "Nem kényszerítettek",
   "settings.audio.prefer_forced": "Kényszerített feliratok előnyben",
   "settings.audio.prefer_forced.short": "Kényszerített előnyben",
+  "settings.audio.automatic_forced": "Automatikus kényszerített felirat",
+  "settings.audio.automatic_forced.copy": "Film vagy epizód indításakor csak a hang nyelvéhez illő kényszerített felirat jelenik meg.",
   "settings.audio.only_forced": "Csak kényszerített feliratok",
   "settings.audio.only_forced.short": "Csak kényszerített",
   "settings.audio.only_regular": "Csak nem kényszerített feliratok",

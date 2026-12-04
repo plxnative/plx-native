@@ -226,6 +226,8 @@
   "settings.audio.prefer_regular.short": "Preferisci non forzati",
   "settings.audio.prefer_forced": "Preferisci sottotitoli forzati",
   "settings.audio.prefer_forced.short": "Preferisci forzati",
+  "settings.audio.automatic_forced": "Solo forzati automatici",
+  "settings.audio.automatic_forced.copy": "Quando parte un film o un episodio, mostra solo i sottotitoli forzati nella lingua dell’audio.",
   "settings.audio.only_forced": "Solo sottotitoli forzati",
   "settings.audio.only_forced.short": "Solo forzati",
   "settings.audio.only_regular": "Solo sottotitoli non forzati",

@@ -221,6 +221,8 @@
   "settings.audio.prefer_regular.short": "Preferir não forçadas",
   "settings.audio.prefer_forced": "Preferir legendas forçadas",
   "settings.audio.prefer_forced.short": "Preferir forçadas",
+  "settings.audio.automatic_forced": "Só forçadas automaticamente",
+  "settings.audio.automatic_forced.copy": "Ao iniciar um filme ou episódio, mostra apenas as legendas forçadas no idioma do áudio.",
   "settings.audio.only_forced": "Apenas legendas forçadas",
   "settings.audio.only_forced.short": "Só forçadas",
   "settings.audio.only_regular": "Apenas legendas não forçadas",

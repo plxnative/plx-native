@@ -174,7 +174,7 @@ fn every_audio_and_subtitles_field_pushes_its_picker() {
     let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, AudioPreferences::default());
     let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
     let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&AudioPreferences::default()));
-    assert_eq!(items.len(), 7, "the four account fields and the three Look rows (subtitle size, position and color): {items:?}");
+    assert_eq!(items.len(), 8, "the account fields, automatic forced mode and Look rows: {items:?}");
     assert_every_nav_item_pushes_exactly_its_dest("audio & subtitles", &items, &|| {
         let (mut d, mut rig, id) = consent_opened(SettingsPage::AudioSubtitles);
         frame(&mut d, &mut rig, 32, vec![]);
@@ -414,7 +414,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
             }, row, dest, lines(kind));
     }
 
-    // Audio & Subtitles: the account's stored answers.
+    // Audio & Subtitles: the account's stored answers and the profile's local mode.
     {
         use plx_plex::plex::account::AudioPreferences;
         let previous = ses::current_snapshot();
@@ -432,7 +432,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, prefs.clone());
         let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
         let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&prefs));
-        assert_eq!(items.len(), 7, "every Audio & Subtitles picker is in the table: {items:?}");
+        assert_eq!(items.len(), 8, "every Audio & Subtitles picker is in the table: {items:?}");
         for &(row, dest) in &items {
             let SettingsPage::Picker(kind) = dest else { panic!("an Audio row pushes a picker: {dest:?}") };
             let line = match kind {
@@ -440,6 +440,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
                 PickerKind::SubtitleLanguage => language_line("de"),
                 PickerKind::SubtitleMode => 2,
                 PickerKind::ForcedSubtitles => 3,
+                PickerKind::AutomaticForcedSubtitles => 0,
                 PickerKind::SubtitleSize => lines(PickerKind::SubtitleSize),
                 PickerKind::SubtitlePosition => lines(PickerKind::SubtitlePosition),
                 PickerKind::SubtitleColor => lines(PickerKind::SubtitleColor),

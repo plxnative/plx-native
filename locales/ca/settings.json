@@ -226,6 +226,8 @@
   "settings.audio.prefer_regular.short": "Preferir no forçats",
   "settings.audio.prefer_forced": "Preferir subtítols forçats",
   "settings.audio.prefer_forced.short": "Preferir forçats",
+  "settings.audio.automatic_forced": "Només forçats automàtics",
+  "settings.audio.automatic_forced.copy": "En iniciar una pel·lícula o un episodi, mostra només els subtítols forçats en la llengua de l’àudio.",
   "settings.audio.only_forced": "Només subtítols forçats",
   "settings.audio.only_forced.short": "Només forçats",
   "settings.audio.only_regular": "Només subtítols no forçats",

@@ -223,6 +223,8 @@
   "settings.audio.prefer_regular.short": "Liever niet-geforceerd",
   "settings.audio.prefer_forced": "Geforceerde ondertitels prefereren",
   "settings.audio.prefer_forced.short": "Liever geforceerd",
+  "settings.audio.automatic_forced": "Automatisch alleen geforceerd",
+  "settings.audio.automatic_forced.copy": "Toon bij de start van een film of aflevering alleen geforceerde ondertitels in de audiotaal.",
   "settings.audio.only_forced": "Alleen geforceerde ondertitels",
   "settings.audio.only_forced.short": "Alleen geforceerde",
   "settings.audio.only_regular": "Alleen niet-geforceerde ondertitels",
