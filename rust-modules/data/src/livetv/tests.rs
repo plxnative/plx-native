@@ -907,23 +907,67 @@ fn livetv_definitive_empty_clears_seeded_presence_and_grant_move_revokes() {
 }
 
 #[test]
-fn livetv_registry_shaped_repoint_moving_instance_and_grant_keeps_lineup_while_same_instance_grant_move_revokes() {
-    let mut stores = Stores::default();
+fn livetv_live_repoint_keeps_lineup_while_grant_change_or_disallowed_repoint_revokes() {
     let seed = [(sid(0), 12)];
-    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let captured_facts = |allowed: bool| plx_plex::plex::ClientFacts {
+        machine_id: "m0".to_owned(),
+        described: None,
+        source: None,
+        stream_allowed: allowed,
+    };
+
+    // 1. Live-to-live same-server re-point preserves `grant` while advancing `instance` & `token`.
+    let mut stores = Stores::default();
+    let initial = ClientKeys::captured(
+        sid(0), 1, 1,
+        [(sid(0), Some(ClientKey { instance: 1, token: 1, grant: 10 }), captured_facts(true))],
+    );
+    ready_lineup(&mut stores, &initial);
     assert_eq!(stores.livetv_view().channels.len(), 2);
     assert_eq!(stores.livetv_view().presence_channels(), 2);
 
-    // Real registry re-point constructs a fresh `Client`, moving both `instance` and `grant`.
-    let repoint = keyed(2, 2, 2);
-    stores.livetv_pump(&input_seeded(&repoint, 101, &seed));
-    assert_eq!(stores.livetv_view().channels.len(), 2, "live-to-live endpoint re-point keeps lineup");
+    let live_repoint = ClientKeys::captured(
+        sid(0), 2, 1,
+        [(sid(0), Some(ClientKey { instance: 2, token: 2, grant: 10 }), captured_facts(true))],
+    );
+    stores.livetv_pump(&input_seeded(&live_repoint, 101, &seed));
+    assert_eq!(stores.livetv_view().channels.len(), 2, "live-to-live same-grant re-point keeps lineup");
     assert_eq!(stores.livetv_view().presence_channels(), 2);
     let (job, _port) = take(&mut stores);
     assert!(matches!(job.req.work, Work::Discover), "re-point still enqueues fresh discovery");
 
-    // Same-client grant move revokes lineup and suppresses Frame-0 re-seeding.
-    stores.livetv_pump(&input_seeded(&keyed(2, 3, 3), 102, &seed));
+    // 2. `InsecureOnly`-shaped re-point (replacement client key present, stream_allowed == false)
+    //    revokes lineup immediately and suppresses Frame-0 re-seeding even while `seed` is passed.
+    let insecure_repoint = ClientKeys::captured(
+        sid(0), 3, 1,
+        [(sid(0), Some(ClientKey { instance: 3, token: 3, grant: 30 }), captured_facts(false))],
+    );
+    stores.livetv_pump(&input_seeded(&insecure_repoint, 102, &seed));
     assert!(stores.livetv_view().channels.is_empty());
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&insecure_repoint, 103, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // 3. Foreign-retoken / profile-switch re-point (`instance` AND `grant` both advance) revokes
+    //    the prior lineup and suppresses Frame-0 re-seeding.
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &initial);
+    let foreign_repoint = ClientKeys::captured(
+        sid(0), 2, 1,
+        [(sid(0), Some(ClientKey { instance: 2, token: 2, grant: 20 }), captured_facts(true))],
+    );
+    stores.livetv_pump(&input_seeded(&foreign_repoint, 101, &seed));
+    assert!(stores.livetv_view().channels.is_empty(), "grant move across re-point must revoke lineup");
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&foreign_repoint, 102, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // 4. Same-instance grant move also revokes lineup and suppresses Frame-0 re-seeding.
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 101, &seed));
+    assert!(stores.livetv_view().channels.is_empty());
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 102, &seed)));
     assert_eq!(stores.livetv_view().presence_channels(), 0);
 }

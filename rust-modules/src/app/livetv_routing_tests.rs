@@ -1179,3 +1179,121 @@ fn ended_grant_or_stream_disallowed_slot_is_not_reseeded_for_live_tv() {
 
     plx_plex::plex::reset_servers_for_test();
 }
+
+#[test]
+fn insecure_repoint_and_foreign_retoken_repoint_revoke_and_never_reseed_live_tv() {
+    use plx_plex::plex::{
+        probe::Outcome,
+        session::{prefs::put_own_server_catalog, CachedServerCatalog},
+        ConnectionFacts, CredentialPolicy, Origin,
+    };
+
+    let _serial = plx_base::testlock::serial();
+    let session_guard = plx_plex::plex::session::TempSession::new("livetv-repoint-revocation");
+    session_guard.seated("", "tok-initial");
+    assert!(plx_plex::plex::session::update(|cur| {
+        let mut next = cur.clone();
+        next.client_id = "cid-repoint-revocation".into();
+        let s = plx_plex::plex::session::account_stamp(&next);
+        assert!(put_own_server_catalog(
+            &mut next.prefs.profile_prefs,
+            "",
+            &s,
+            vec![
+                CachedServerCatalog {
+                    machine_id: "mac-insec".into(),
+                    sections: Vec::new(),
+                    live_tv_channels: Some(16),
+                },
+                CachedServerCatalog {
+                    machine_id: "mac-foreign".into(),
+                    sections: Vec::new(),
+                    live_tv_channels: Some(16),
+                },
+            ],
+        ));
+        Some(next)
+    }));
+
+    // (a) Re-point from TLS to plaintext origin without consent grant (`InsecureOnly`).
+    plx_plex::plex::reset_servers_for_test();
+    let tls_origin = Origin::parse("https://127-0-0-1.h4sh.plex.direct:32400").unwrap();
+    let sid_a = plx_plex::plex::register_pinned_with_client_id_and_policy(
+        "mac-insec",
+        &tls_origin,
+        "tok-tls",
+        None,
+        "cid-repoint-revocation",
+        ConnectionFacts::default(),
+        CredentialPolicy::HttpsOnly,
+    );
+    let mut owner_a = crate::app::runtime_owners::Harness::new(|| 1_000);
+    {
+        let mut bridge = owner_a.bridge();
+        bridge.livetv_pump();
+        assert!(bridge.livetv_available(), "TLS slot seeds Live TV availability on Frame 0");
+        assert_eq!(bridge.livetv_view().presence_channels(), 16);
+    }
+
+    let plain_origin = Origin::http("192.0.2.10", 32400);
+    let sid_a2 = plx_plex::plex::register_pinned_with_client_id_and_policy(
+        "mac-insec",
+        &plain_origin,
+        "tok-tls",
+        None,
+        "cid-repoint-revocation",
+        ConnectionFacts::default(),
+        CredentialPolicy::HttpsOnly,
+    );
+    assert_eq!(sid_a2, sid_a);
+    let client_a2 = plx_plex::plex::client_for(sid_a).expect("active tokenless slot stays registered");
+    assert!(!client_a2.has_token());
+    assert_eq!(plx_plex::plex::server_probe_result(sid_a), Some(Outcome::InsecureOnly));
+
+    for _ in 0..2 {
+        let mut bridge = owner_a.bridge();
+        bridge.livetv_pump();
+        assert!(
+            !bridge.livetv_available(),
+            "InsecureOnly re-point must revoke Live TV availability and never re-seed from disk"
+        );
+        assert_eq!(bridge.livetv_view().presence_channels(), 0);
+    }
+
+    // (b) `revoke_before_foreign_retoken` immediately followed by same-commit endpoint re-point.
+    plx_plex::plex::reset_servers_for_test();
+    let _sid_b = plx_plex::plex::register_for_test(
+        "mac-foreign",
+        "127.0.0.1",
+        9,
+        "tok-a",
+        "cid-repoint-revocation",
+    );
+    let mut owner_b = crate::app::runtime_owners::Harness::new(|| 1_000);
+    {
+        let mut bridge = owner_b.bridge();
+        bridge.livetv_pump();
+        assert!(bridge.livetv_available(), "initial foreign slot seeds Live TV availability on Frame 0");
+        assert_eq!(bridge.livetv_view().presence_channels(), 16);
+    }
+
+    plx_plex::plex::revoke_before_foreign_retoken("mac-foreign", "tok-b");
+    let _sid_b2 = plx_plex::plex::register_for_test(
+        "mac-foreign",
+        "127.0.0.1",
+        10,
+        "tok-b",
+        "cid-repoint-revocation",
+    );
+    for _ in 0..2 {
+        let mut bridge = owner_b.bridge();
+        bridge.livetv_pump();
+        assert!(
+            !bridge.livetv_available(),
+            "foreign-identity retoken + re-point must revoke Live TV presence and never re-seed"
+        );
+        assert_eq!(bridge.livetv_view().presence_channels(), 0);
+    }
+
+    plx_plex::plex::reset_servers_for_test();
+}

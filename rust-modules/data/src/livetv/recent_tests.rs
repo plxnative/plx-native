@@ -24,7 +24,7 @@ fn lineup(server: u16, numbers: &[&str]) -> Vec<Channel> { numbers.iter().map(|n
 fn roster(roster_gen: u32, machines: &[(u16, &str)]) -> ClientKeys {
     ClientKeys::captured(ServerId::UNSET, roster_gen, 0, machines.iter().map(|(n, machine)| {
         (sid(*n), Some(ClientKey { instance: u32::from(*n) + 1, token: 1, grant: 1 }),
-            ClientFacts { machine_id: (*machine).into(), described: None, source: None, stream_allowed: false })
+            ClientFacts { machine_id: (*machine).into(), described: None, source: None, stream_allowed: true })
     }))
 }
 

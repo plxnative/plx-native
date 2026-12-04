@@ -427,19 +427,23 @@ impl LiveTvState {
         self.sources.retain(|s| slots.contains(&s.sid));
         let mut dirty = before != self.sources.len();
         for sid in slots {
-            let key = keys.key(sid);
+            let key = keys
+                .key(sid)
+                .filter(|_| !keys.facts(sid).is_some_and(|f| !f.stream_allowed));
             match self.sources.iter_mut().find(|s| s.sid == sid) {
                 Some(s) if s.key != key => {
                     let (was, now) = (s.key, key);
-                    // Who is asking, not which token or which endpoint: a same-client grant move
-                    // (a revocation, a profile switch) or a lost key (`now.is_none()`) is another
-                    // asker, so what it was shown is dropped and Frame-0 seeding stays suppressed until
-                    // reset. Both a same-client retoken (`was.grant == now.grant`) and a live-to-live
-                    // endpoint re-point (`was.instance != now.instance`, where `register_lazy` builds
-                    // a fresh `Client` with a new `instance_gen` and `grant_epoch`) keep the lineup
-                    // and visible presence while re-running discovery.
+                    // Who is asking, not which token or which endpoint: slots with
+                    // `stream_allowed == false` project to `key = None` (revoking any prior lineup
+                    // and refusing seeding). `keep_lineup` holds strictly when `was.grant == now.grant`:
+                    // both an in-place retoken and an active live-to-live same-server re-point
+                    // preserve `grant_epoch`, while every revocation, profile switch,
+                    // `revoke_before_foreign_retoken` + re-point, and `InsecureOnly` re-point
+                    // advances `grant_epoch` or clears `key`. `repointed` (`was.instance != now.instance`)
+                    // still rebuilds `Source::new` to re-discover on the new endpoint while keeping
+                    // the held lineup and visible presence when `keep_lineup` is true.
                     let repointed = was.zip(now).is_some_and(|(was, now)| was.instance != now.instance);
-                    let keep_lineup = was.zip(now).is_some_and(|(was, now)| was.grant == now.grant || repointed);
+                    let keep_lineup = was.zip(now).is_some_and(|(was, now)| was.grant == now.grant);
                     let revoking = was.is_some() && !keep_lineup;
                     let held = if keep_lineup { std::mem::take(&mut s.guides) } else { Vec::new() };
                     let held_presence = if keep_lineup {
