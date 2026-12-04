@@ -690,6 +690,31 @@ impl super::BrowseState {
 
     }
 
+    /// When a section-table prune bumps `epoch` and drops in-flight hub requests keyed on the old
+    /// table indices, re-arm surviving sections so list/row reads are not stranded behind stale-epoch
+    /// discards or a cleared `hubs_flight`.
+    pub(super) fn hubs_on_epoch_prune(&mut self, old_to_new: &[Option<usize>]) {
+        let list_sec = self
+            .hubs_flight
+            .take()
+            .and_then(|out| matches!(out.flight, Flight::List).then_some(out.sec))
+            .and_then(|old| old_to_new.get(old).copied().flatten());
+        for (idx, st) in self.states.iter_mut().enumerate() {
+            st.hubs.inflight = None;
+            if st.hubs.armed
+                && (list_sec == Some(idx) || (!st.hubs.published && st.hubs.fails == 0))
+            {
+                st.hubs.owed = true;
+            }
+        }
+    }
+
+    pub(super) fn hubs_on_kind_change(&mut self, sec: usize) {
+        if self.hubs_flight.as_ref().is_some_and(|out| out.sec == sec) {
+            self.hubs_flight = None;
+        }
+    }
+
     /// Reads one row's window: a page the reader walked to, or the cards of a row that came back
     /// into the held range, at the offset it left.
     fn hubs_spawn_row(&mut self, sec: usize, adapter: &Arc<super::BrowseAdapter>, keys: &ClientKeys,
@@ -2651,5 +2676,114 @@ mod tests {
             state.hubs_tick_all(&adapter, &ClientKeys::default(), &mut Vec::new());
         }
         assert_eq!(owed_by_server(&state, SERVER_A), [false, false], "and no more than one");
+    }
+
+    #[test]
+    fn reconcile_prune_rearms_surviving_hubs_after_epoch_bump() {
+        use super::super::{BrowseAdapter, BrowseRosterInput, BrowseState, SecKind};
+        use crate::stores::StoreJob;
+        use plx_plex::plex::session::prefs::put_own_server_catalog;
+        use plx_plex::plex::session::{CachedSection, CachedServerCatalog, HomePins, PinnedLib, Session};
+        use plx_plex::plex::{ClientFacts, ClientKey};
+
+        let mut session = Session {
+            client_id: "cid".into(),
+            account_token: "acct".into(),
+            home_pins: vec![HomePins {
+                user: String::new(),
+                asked: true,
+                on: vec![
+                    PinnedLib { machine_id: "m1".into(), key: 1, ..Default::default() },
+                    PinnedLib { machine_id: "m1".into(), key: 3, ..Default::default() },
+                ],
+                off: Vec::new(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let stamp = plx_plex::plex::session::account_stamp(&session);
+        put_own_server_catalog(
+            &mut session.prefs.profile_prefs,
+            "",
+            &stamp,
+            vec![CachedServerCatalog {
+                machine_id: "m1".into(),
+                sections: vec![
+                    CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+                    CachedSection { key: 2, title: "Stale".into(), kind: "movie".into() },
+                    CachedSection { key: 3, title: "TV Shows".into(), kind: "show".into() },
+                ],
+                live_tv_channels: None,
+            }],
+        );
+        let sid = ServerId::from_raw(61);
+        let key = ClientKey { instance: 1, token: 1, grant: 1 };
+        let keys = ClientKeys::captured(
+            sid,
+            1,
+            1,
+            [(
+                sid,
+                Some(key),
+                ClientFacts {
+                    machine_id: "m1".to_owned(),
+                    described: None,
+                    source: None,
+                    stream_allowed: true,
+                },
+            )],
+        );
+        let mut state = BrowseState::default();
+        let inp = BrowseRosterInput {
+            tenure: 0,
+            keys: &keys,
+            session: &session,
+            visible_generation: 0,
+            settled: true,
+            profile_key: "",
+            live_tv_channels: 0,
+            live_tv_source: None,
+        };
+        state.sync_roster_owned(&inp);
+        let adapter = Arc::new(BrowseAdapter::default());
+        let mut jobs = Vec::new();
+        // Kick hubs for surviving section idx=2 (key=3), leaving its list read in flight on the old epoch.
+        state.hubs_kick(2, &adapter, &keys, &mut jobs);
+        assert_eq!(jobs.len(), 1);
+        let Some(StoreJob::BrowseHubs(job, port)) = jobs.pop() else {
+            panic!("expected BrowseHubs job");
+        };
+        let pre_prune_epoch = job.req.epoch;
+
+        // Live discovery prunes key=2 (idx=1), bumping epoch and shifting key=3 to idx=1.
+        state.reconcile_sections_for_test(
+            0,
+            Some(vec![(1, "Movies".into(), SecKind::Movie), (3, "TV Shows".into(), SecKind::Show)]),
+            &session,
+            "",
+        );
+        assert_ne!(state.table_epoch(), pre_prune_epoch);
+        // Old-epoch completion arrives late and is dropped cleanly by hubs_land.
+        port.done(
+            job.addr,
+            BrowseHubsAnswer(HubResult {
+                gen: job.addr.req.0,
+                epoch: pre_prune_epoch,
+                sec: 2,
+                key: job.req.key,
+                outcome: Outcome::List(None),
+            }),
+        );
+        assert!(!state.hubs_land(&adapter, &plx_machine::landgate::Gate::default(), &keys));
+
+        // Surviving section idx=1 (key=3) was re-armed and immediately re-emits its BrowseHubs job.
+        let mut retry_jobs = Vec::new();
+        state.hubs_kick(1, &adapter, &keys, &mut retry_jobs);
+        assert_eq!(retry_jobs.len(), 1, "surviving section must re-arm instead of stranding after epoch prune");
+        let Some(StoreJob::BrowseHubs(next_job, _)) = retry_jobs.pop() else {
+            panic!("expected re-armed BrowseHubs job");
+        };
+        assert_eq!(next_job.req.sec, 1);
+        assert_eq!(next_job.req.epoch, state.table_epoch());
     }
 }

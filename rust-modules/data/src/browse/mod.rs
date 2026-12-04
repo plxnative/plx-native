@@ -56,12 +56,13 @@
 //! source or section at the step (from the `ClientKeys` the caller filled) and the runner resolves
 //! it to the client at the launch, refusing a job whose client has moved on.
 //!
-//! **It grows by APPEND and never by rebuild**, which is what keeps the page mailbox sound. A page
-//! landing is blamed on a section INDEX (`PageResult.sec`), so an index that moved under an
-//! in-flight fetch would splice one library's items into another's store. The old
-//! the old synchronous discovery's early-return was the only thing preventing that; appending is the property
-//! that replaces it, and it holds for every source that lands later rather than only for the
-//! second call.
+//! **Frame-0 seeding reconciles on live landing rather than strictly appending.** Returning sessions
+//! seed Frame 0 from the profile's `CachedServerCatalog`, after which live section discovery runs
+//! [`BrowseState::reconcile_sections_with`] (`append_sections_with` is `test-support`-only). When live
+//! discovery prunes stale seeded rows, it compacts `sections`/`states`, remaps `left`/`cur`, clears
+//! stale in-flight state, re-arms surviving `SecHubs`, and bumps `self.epoch` + `self.bump_gen()`
+//! (`query_gen`) so stale in-flight `PageResult` and `DirectoryResult` landings are discarded cleanly
+//! instead of splicing into shifted indices.
 use plx_plex::plex::{ClientKeys, SectionQuery, ServerId};
 use letters::LettersKey;
 use saved_view::ViewField;
@@ -2808,6 +2809,8 @@ impl BrowseState {
     ) {
         let mut mutated = false;
         let mut pruned = false;
+        let prev_was_pinned = self.sections.get(self.cur).is_some_and(|s| s.pinned);
+        let mut cur_survived = true;
 
         let keep: Vec<bool> = self
             .sections
@@ -2843,10 +2846,12 @@ impl BrowseState {
                 .filter_map(|&(sec, win)| old_to_new.get(sec).copied().flatten().map(|n| (n, win)))
                 .collect();
             let prev_cur = self.cur;
-            self.cur = old_to_new.get(prev_cur).copied().flatten().unwrap_or(0);
+            let mapped_cur = old_to_new.get(prev_cur).copied().flatten();
+            cur_survived = mapped_cur.is_some();
+            self.cur = mapped_cur.unwrap_or(0);
             self.epoch = self.epoch.wrapping_add(1);
             self.bump_gen();
-            self.hubs_flight = None;
+            self.hubs_on_epoch_prune(&old_to_new);
             mutated = true;
             pruned = true;
         }
@@ -2861,7 +2866,7 @@ impl BrowseState {
                     self.sections[idx].kind = kind;
                     self.states[idx] = SecState::default();
                     self.bump_gen();
-                    self.hubs_flight = None;
+                    self.hubs_on_kind_change(idx);
                     mutated = true;
                 }
             }
@@ -2888,7 +2893,8 @@ impl BrowseState {
         }
         self.resolve_pins_from(session, user);
         if pruned || self.cur() >= first_fresh {
-            self.repoint_cur(false);
+            let visiting = pruned && cur_survived && !prev_was_pinned;
+            self.repoint_cur(visiting);
         }
         for index in first_fresh..self.sections.len() {
             self.seed_saved_view(index);
@@ -4129,16 +4135,16 @@ fn fetch_listing_page(
     ListingPage { items, total, sorts, restored, genres, genre, resolved }
 }
 
-/// Bumped whenever the section table's SHAPE changes — a source's sections appended, or the whole
-/// table wiped by [`reset`]. Label/measurement caches keyed on the table (the tab strip's pill
-/// widths, the rail's letters) invalidate on it. Because the table only ever GROWS, a cache keyed
-/// on this is complete: no existing entry can have changed under it.
-/// The table's IDENTITY epoch — bumped by [`reset`] and by nothing else, i.e. exactly when the
-/// signed-in account changes and every index in the table stops meaning what it meant.
+/// Bumped whenever the section table's SHAPE changes — a source's sections seeded/reconciled,
+/// appended, or the whole table wiped by [`reset`]. Label/measurement caches keyed on the table
+/// (the tab strip's pill widths, the rail's letters) invalidate on it.
+/// The table's IDENTITY epoch — bumped on [`reset`] and when live reconciliation prunes stale
+/// seeded rows and shifts indices (`reconcile_sections_with`), i.e. whenever existing section
+/// indices stop referring to the same entries.
 ///
-/// Landings blamed on a section INDEX gate on this rather than on the section-shape generation: an APPEND from
-/// one source must not discard a landing in flight for another, and it cannot invalidate one
-/// either, because appending never moves an existing index.
+/// Landings blamed on a section INDEX gate on this (and `query_gen`) rather than only on
+/// section-shape generation: appending from one source must not discard a landing in flight for
+/// another, whereas a reset or prune invalidates pre-shift landings cleanly.
 /// Frames left before another page fetch may be asked for after a FAILED one (main-thread; pump
 /// decrements). Stops a fast-failing network from starting a worker per frame.
 

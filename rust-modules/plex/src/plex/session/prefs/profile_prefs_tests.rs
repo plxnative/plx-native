@@ -791,3 +791,91 @@ fn corrupt_server_catalog_falls_back_to_empty_without_losing_other_prefs() {
         }]
     );
 }
+
+#[test]
+fn server_catalog_enforces_bounds_truncates_utf8_and_sheds_first_under_db8_cap() {
+    use crate::plex::account::MarkerAccess;
+
+    // Exceeds SERVER_CATALOG_MAX_SERVERS, SERVER_CATALOG_MAX_SECTIONS, string bounds, and SERVER_CATALOG_MAX_BYTES.
+    let long_title = format!("🎬 {}", "Ж".repeat(70));
+    let long_machine = format!("srv-{}", "ä".repeat(90));
+    let huge: Vec<CachedServerCatalog> = (0..(SERVER_CATALOG_MAX_SERVERS + 4))
+        .map(|srv| CachedServerCatalog {
+            machine_id: if srv == 0 { long_machine.clone() } else { format!("m-{srv:02}-{}", "x".repeat(40)) },
+            sections: (1..=(SERVER_CATALOG_MAX_SECTIONS + 6) as i64)
+                .map(|key| CachedSection {
+                    key,
+                    title: if srv == 0 && key == 1 {
+                        long_title.clone()
+                    } else {
+                        format!("Library {srv}-{key} {}", "Z".repeat(40))
+                    },
+                    kind: "movie".into(),
+                })
+                .collect(),
+            live_tv_channels: Some(25),
+        })
+        .collect();
+
+    let mut records = Vec::new();
+    assert!(put_own_server_catalog(&mut records, "kid", STAMP, huge));
+    let stored = own_prefs(&records, "kid", STAMP).expect("stored record");
+    assert!(stored.server_catalog.len() <= SERVER_CATALOG_MAX_SERVERS);
+    assert!(stored.server_catalog.iter().all(|s| s.sections.len() <= SERVER_CATALOG_MAX_SECTIONS));
+    assert!(stored.server_catalog[0].machine_id.len() <= SERVER_CATALOG_MACHINE_MAX_BYTES);
+    assert!(stored.server_catalog[0].sections[0].title.len() <= SERVER_CATALOG_TITLE_MAX_BYTES);
+    let logical_bytes = super::logical(&stored.server_catalog);
+    assert!(
+        logical_bytes <= SERVER_CATALOG_MAX_BYTES,
+        "normalized server_catalog must stay within byte budget ({logical_bytes} <= {SERVER_CATALOG_MAX_BYTES})"
+    );
+
+    // Build preferences containing both `profile_prefs` (user picks + grants + server_catalog)
+    // and `track_memory`, then verify `shed_memory` sheds `server_catalog` first without touching
+    // `track_memory`, user settings, or `marker_grants`, and prunes records left empty.
+    let small_cat = |name: &str| CachedServerCatalog {
+        machine_id: name.into(),
+        sections: vec![CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() }],
+        live_tv_channels: Some(12),
+    };
+    let mut shed_records = Vec::new();
+    assert!(put_own::<SubtitleSizePref>(&mut shed_records, "owner", STAMP, SubtitleSize::Large));
+    assert!(put_own_grants(&mut shed_records, "owner", STAMP, MarkerAccess { intro: true, credits: true }));
+    assert!(put_own_server_catalog(&mut shed_records, "owner", STAMP, vec![small_cat("m1")]));
+    assert!(put_own_server_catalog(
+        &mut shed_records,
+        "cache_only",
+        STAMP,
+        vec![small_cat("m1"), small_cat("m2")],
+    ));
+    let mut prefs_val = json!({
+        "profile_prefs": shed_records,
+        "track_memory": [{
+            "user": "owner",
+            "account": STAMP,
+            "items": [{ "rating_key": "1", "updated_at_s": 1, "audio": { "lang": "eng" } }]
+        }]
+    });
+    let shed = super::shed_memory(&mut prefs_val, |freed| freed < 280);
+    assert!(
+        shed.iter().any(|(name, count)| *name == "server_catalog" && *count == 3),
+        "all three server_catalog entries must shed first before touching track_memory: {shed:?}"
+    );
+    assert!(
+        !shed.iter().any(|(name, _)| *name == "track_memory"),
+        "track_memory must remain untouched while server_catalog satisfies eviction: {shed:?}"
+    );
+    let remaining: Vec<ProfilePrefsRecord> =
+        serde_json::from_value(prefs_val["profile_prefs"].clone()).unwrap();
+    let owner = own_prefs(&remaining, "owner", STAMP).expect("owner record kept");
+    assert_eq!(owner.subtitle_size, Some(SubtitleSize::Large));
+    assert_eq!(owner.marker_grants, Some(MarkerAccess { intro: true, credits: true }));
+    assert!(
+        own_prefs(&remaining, "cache_only", STAMP).is_none(),
+        "record with only evicted server_catalog entries must be pruned"
+    );
+
+    let mut unreadable = json!({ "profile_prefs": "corrupt" });
+    assert!(super::shed_memory(&mut unreadable, |freed| freed < 100).is_empty());
+    assert_eq!(unreadable["profile_prefs"], json!("corrupt"));
+}

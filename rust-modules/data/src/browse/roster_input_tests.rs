@@ -380,3 +380,59 @@ fn export_server_catalog_merges_settled_halves_prunes_removed_servers_and_dedupl
     store.capture_directory(&mut snap, &settled_input(&keys_two, &session, ""));
     assert_eq!(store.export_server_catalog(&[(s0, 15)], &existing), Some(after_live));
 }
+
+#[test]
+fn reconcile_prune_preserves_unpinned_current_section() {
+    use plx_plex::plex::session::prefs::put_own_server_catalog;
+    use plx_plex::plex::session::{CachedSection, CachedServerCatalog, HomePins, PinnedLib, Session};
+
+    let mut session = Session {
+        client_id: "cid".into(),
+        account_token: "acct".into(),
+        home_pins: vec![HomePins {
+            user: String::new(),
+            asked: true,
+            on: vec![
+                PinnedLib { machine_id: "m1".into(), key: 1, ..Default::default() },
+                PinnedLib { machine_id: "m1".into(), key: 3, ..Default::default() },
+            ],
+            off: vec![PinnedLib { machine_id: "m1".into(), key: 2, ..Default::default() }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let stamp = plx_plex::plex::session::account_stamp(&session);
+    put_own_server_catalog(
+        &mut session.prefs.profile_prefs,
+        "",
+        &stamp,
+        vec![CachedServerCatalog {
+            machine_id: "m1".into(),
+            sections: vec![
+                CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+                CachedSection { key: 2, title: "Unpinned Films".into(), kind: "movie".into() },
+                CachedSection { key: 3, title: "Stale Shows".into(), kind: "show".into() },
+            ],
+            live_tv_channels: None,
+        }],
+    );
+    let keys = keys_with_machine("m1");
+    let mut state = BrowseState::default();
+    state.sync_roster_owned(&settled_input(&keys, &session, ""));
+    state.set_cur(1);
+    assert!(!state.sections()[1].pinned);
+
+    // Pruning unrelated key=3 preserves visiting the surviving unpinned Movies section key=2
+    // because the Movies tab remains pinned (`tab_has_favorite(SecKind::Movie) == true`).
+    state.reconcile_sections_for_test(
+        0,
+        Some(vec![
+            (1, "Movies".into(), SecKind::Movie),
+            (2, "Unpinned Films".into(), SecKind::Movie),
+        ]),
+        &session,
+        "",
+    );
+    assert_eq!(state.cur(), 1);
+    assert_eq!(state.sections()[state.cur()].key, 2);
+}

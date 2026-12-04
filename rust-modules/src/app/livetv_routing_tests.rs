@@ -949,26 +949,43 @@ fn warm_boot_tab_strip_is_stable_from_frame_zero_across_retoken_repoint_and_fail
         "nav.search".to_owned(),
     ];
 
-    // Frame 0: strip already has Movies, TV Shows, and Live TV without waiting for PMS.
+    // Frame 0: strip already has Movies, TV Shows, and Live TV without waiting for PMS,
+    // and emits the live discovery request which we drive to a real transient failure.
     step(&mut app, &mut now, Vec::new());
     assert_eq!(tab_ids(&mut app), expected_tabs, "Frame 0 must already present full seeded tab strip");
+    let init_jobs = app
+        .runtime
+        .bridge(&mut app.bridge)
+        .run_held_store_jobs_of_for_test(plx_data::stores::StoreId::LiveTv);
+    assert!(init_jobs > 0, "Frame 0 must enqueue live LiveTv discovery alongside seeded state");
 
-    // Step across initial transient discovery failure frames: zero flips.
+    // Step across transient discovery failure landing frames: zero flips.
     for frame in 1..=8 {
         step(&mut app, &mut now, Vec::new());
         assert_eq!(tab_ids(&mut app), expected_tabs, "tab strip flipped on frame {frame}");
     }
 
-    // Retoken on same client: zero flips.
+    // Retoken on same client keeps seeded presence without spurious re-asks or tab flips.
     assert_eq!(plx_plex::plex::register_for_test("mac-mini", "127.0.0.1", 9, "tok-2", "cid-warm"), own);
     for frame in 9..=12 {
         step(&mut app, &mut now, Vec::new());
+        let _ = app
+            .runtime
+            .bridge(&mut app.bridge)
+            .run_held_store_jobs_of_for_test(plx_data::stores::StoreId::LiveTv);
         assert_eq!(tab_ids(&mut app), expected_tabs, "retoken caused tab strip flip on frame {frame}");
     }
 
-    // Re-point to another endpoint for the same server: zero flips.
+    // Re-point to another endpoint for the same server: drive fresh failure and assert zero flips.
     assert_eq!(plx_plex::plex::register_for_test("mac-mini", "127.0.0.1", 10, "tok-2", "cid-warm"), own);
-    for frame in 13..=16 {
+    step(&mut app, &mut now, Vec::new());
+    assert_eq!(tab_ids(&mut app), expected_tabs, "repoint frame 13 caused tab strip flip");
+    let repoint_jobs = app
+        .runtime
+        .bridge(&mut app.bridge)
+        .run_held_store_jobs_of_for_test(plx_data::stores::StoreId::LiveTv);
+    assert!(repoint_jobs > 0, "repoint must enqueue a fresh LiveTv discovery job");
+    for frame in 14..=16 {
         step(&mut app, &mut now, Vec::new());
         assert_eq!(tab_ids(&mut app), expected_tabs, "repoint caused tab strip flip on frame {frame}");
     }

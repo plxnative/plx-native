@@ -39,7 +39,6 @@ pub enum PresenceEvent {
 /// Typed effects emitted by [`LiveTvPresence::step`] (executed by the store/app boundary).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresenceEffect {
-    Persist(u32),
     Transitioned { from: State, to: State, cause: &'static str },
 }
 
@@ -113,7 +112,6 @@ impl LiveTvPresence {
                             to: next,
                             cause: "discovered",
                         });
-                        fx.push(PresenceEffect::Persist(channels));
                     }
                 } else {
                     let next = State::Absent;
@@ -124,7 +122,6 @@ impl LiveTvPresence {
                             to: next,
                             cause: "discovered_empty",
                         });
-                        fx.push(PresenceEffect::Persist(0));
                     }
                 }
             }
@@ -207,7 +204,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seed_from_unknown_only_when_nonzero_and_never_emits_persist() {
+    fn seed_from_unknown_only_when_nonzero_and_leaves_definitive_none() {
         let mut m = LiveTvPresence::new();
         assert_eq!(m.state(), State::Unknown);
         assert_eq!(m.visible_channels(), None);
@@ -244,21 +241,18 @@ mod tests {
     }
 
     #[test]
-    fn complete_discovery_transitions_persist_and_deduplicates_unchanged() {
+    fn complete_discovery_transitions_definitive_and_deduplicates_unchanged() {
         let mut m = LiveTvPresence::new();
         m.step(PresenceEvent::Seed(12));
 
         let fx = m.step(PresenceEvent::Discovered { channels: 14, complete: true });
         assert_eq!(
             fx,
-            vec![
-                PresenceEffect::Transitioned {
-                    from: State::Seeded { channels: 12 },
-                    to: State::Present { channels: 14 },
-                    cause: "discovered",
-                },
-                PresenceEffect::Persist(14),
-            ]
+            vec![PresenceEffect::Transitioned {
+                from: State::Seeded { channels: 12 },
+                to: State::Present { channels: 14 },
+                cause: "discovered",
+            }]
         );
         assert_eq!(m.visible_channels(), Some(14));
         assert_eq!(m.definitive_channels(), Some(14));
@@ -266,18 +260,15 @@ mod tests {
         // Same complete count emits nothing.
         assert!(m.step(PresenceEvent::Discovered { channels: 14, complete: true }).is_empty());
 
-        // Complete 0 -> Absent + Persist(0).
+        // Complete 0 -> Absent (definitive 0).
         let fx = m.step(PresenceEvent::Discovered { channels: 0, complete: true });
         assert_eq!(
             fx,
-            vec![
-                PresenceEffect::Transitioned {
-                    from: State::Present { channels: 14 },
-                    to: State::Absent,
-                    cause: "discovered_empty",
-                },
-                PresenceEffect::Persist(0),
-            ]
+            vec![PresenceEffect::Transitioned {
+                from: State::Present { channels: 14 },
+                to: State::Absent,
+                cause: "discovered_empty",
+            }]
         );
         assert_eq!(m.visible_channels(), None);
         assert_eq!(m.definitive_channels(), Some(0));
@@ -285,25 +276,34 @@ mod tests {
     }
 
     #[test]
-    fn partial_discovery_and_transient_failures_never_drop_presence_or_emit_persist() {
+    fn partial_discovery_and_transient_failures_never_drop_presence_or_set_definitive() {
         let mut m = LiveTvPresence::new();
         let fx = m.step(PresenceEvent::Discovered { channels: 4, complete: false });
         assert_eq!(m.state(), State::Partial { channels: 4 });
         assert_eq!(m.visible_channels(), Some(4));
         assert_eq!(m.definitive_channels(), None);
-        assert!(!fx.iter().any(|e| matches!(e, PresenceEffect::Persist(_))));
+        assert_eq!(
+            fx,
+            vec![PresenceEffect::Transitioned {
+                from: State::Unknown,
+                to: State::Partial { channels: 4 },
+                cause: "partial",
+            }]
+        );
 
         // Partial 0 keeps Partial(4), Seeded, and Present intact.
         assert!(m.step(PresenceEvent::Discovered { channels: 0, complete: false }).is_empty());
         assert!(m.step(PresenceEvent::TransientFailure).is_empty());
         assert_eq!(m.visible_channels(), Some(4));
+        assert_eq!(m.definitive_channels(), None);
 
         // Partial growth updates Partial(6).
         let fx = m.step(PresenceEvent::Discovered { channels: 6, complete: false });
         assert_eq!(m.state(), State::Partial { channels: 6 });
-        assert!(!fx.iter().any(|e| matches!(e, PresenceEffect::Persist(_))));
+        assert_eq!(fx.len(), 1);
+        assert_eq!(m.definitive_channels(), None);
 
-        // Seeded + partial growth preserves Seeded without Persist.
+        // Seeded + partial growth preserves Seeded without definitive presence.
         let mut seeded = LiveTvPresence::new();
         seeded.step(PresenceEvent::Seed(10));
         assert!(seeded.step(PresenceEvent::Discovered { channels: 0, complete: false }).is_empty());

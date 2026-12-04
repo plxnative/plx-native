@@ -664,7 +664,6 @@ fn step_presence(s: &mut Source, event: PresenceEvent) -> bool {
                     to.label(),
                 ));
             }
-            PresenceEffect::Persist(_) => {}
         }
     }
     transitioned
