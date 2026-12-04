@@ -7,6 +7,7 @@ page — the interface is drawn straight on the GPU at 60 fps, and video plays o
 [Troubleshooting](https://plyn.tv/troubleshooting/)
 
 <a href="https://trendshift.io/repositories/244171?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/244171" alt="plyn-tv/plyn | Trendshift" width="250" height="55"/></a>
+<a href="https://reversedwithai.com/p/plx-native-lg-webos-plex-client-claude"><img src="https://reversedwithai.com/badge.svg" alt="Listed on Reversed with AI" height="20"></a>
 
 *In daily use on a 2019 LG set. PlxNative is an independent project and is not affiliated with Plex, Inc.
 or LG. The same install steps are in the repo: [installation guide](docs/install-and-verify.md).*
