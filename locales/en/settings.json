@@ -59,6 +59,26 @@
     "value": "After a moment on a title, play its trailer with sound.",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.detail"
   },
+  "settings.detail_autoplay.title": {
+    "value": "Detail page autoplay",
+    "description": "Settings row in System: what plays automatically when opening a detail page"
+  },
+  "settings.detail_autoplay.detail": {
+    "value": "Play trailers or theme music automatically on a title page.",
+    "description": "Sentence explaining settings.detail_autoplay.title"
+  },
+  "settings.detail_autoplay.trailers": {
+    "value": "Trailers",
+    "description": "Option of settings.detail_autoplay.title: autoplay trailers with sound"
+  },
+  "settings.detail_autoplay.theme_music": {
+    "value": "Theme music",
+    "description": "Option of settings.detail_autoplay.title: play theme music"
+  },
+  "settings.detail_autoplay.off": {
+    "value": "Off",
+    "description": "Option of settings.detail_autoplay.title: disable automatic playback on detail pages"
+  },
   "settings.resolution.title": {
     "value": "Interface resolution",
     "description": "Settings row: the size the interface is drawn at; lower is smoother but the text is softer"
@@ -1572,7 +1592,9 @@
   "settings.hud.remove_named": {
     "value": "Remove {name}",
     "description": "Settings > Playback > Player HUD: the label of an installed package's removal row; {name} is the package's own name (draft copy).",
-    "args": {"name": "str"}
+    "args": {
+      "name": "str"
+    }
   },
   "settings.hud.remove_detail": {
     "value": "Deletes this HUD from the television. If it was in use, the built-in HUD is used instead.",
@@ -1585,7 +1607,9 @@
   "settings.hud.unfit_detail": {
     "value": "This HUD doesn't fit in {language}, so the built-in HUD is shown instead. Choose another HUD, or switch to a language it fits.",
     "description": "Settings > Playback > Player HUD: beside a HUD that does not fit the current language while its row has focus. {language} is the language's own name.",
-    "args": {"language": "str"}
+    "args": {
+      "language": "str"
+    }
   },
   "settings.hud.newer_detail": {
     "value": "This HUD was made for a newer Plyn. Update the app to use it, or choose another HUD.",
