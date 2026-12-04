@@ -1356,6 +1356,8 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         // root → Under posters → the details picker of one kind (`SettingsPage::boot_trail`)
         "under-posters-movie" => SettingsPage::UnderPostersDetails(PosterKind::Movie),
         "under-posters-show" => SettingsPage::UnderPostersDetails(PosterKind::Show),
+        // root → Audio & Subtitles → the Subtitle style page (`SettingsPage::boot_trail`).
+        "subtitle-style" => SettingsPage::SubtitleStyle,
         _ => return None,
     })
 }
@@ -1370,6 +1372,14 @@ fn settings_boot_arm(app: &mut App, fr: &mut Frame) {
                 plx_base::eventlog::log(&format!("BADTRIGGER settings-boot target {target:?} unknown; opened root instead"));
                 plx_screens::family::SettingsPage::Root
             });
+            // `/tmp/plxnative-subfont=<inter|lg_display|atkinson|open_sans|arimo>`: the live subtitle font for
+            // this run (no write), so the subtitle style page's face preview can be captured on a dev boot,
+            // whose unseated profile cannot save a pick.
+            if let Some(font) = plx_base::devtrig::read("subfont")
+                .and_then(|v| serde_json::from_value::<plx_plex::plex::session::SubtitleFont>(serde_json::Value::String(v.trim().into())).ok())
+            {
+                plx_media::route::restore_subtitle_font(font);
+            }
             crate::app::bridge::open_settings_at(&mut app.pages, page);
         } else if fr.now.wrapping_sub(app.t0) > 12_000 {
             app.scenarios.settings_tried = true;
@@ -1854,25 +1864,23 @@ struct SubmenuStep {
 }
 
 /// The oscillator's script, as a pure function of (cycle step, tab, page depth, has Other
-/// languages): Subtitles root -> Style -> Size picker -> back -> back -> Other languages -> back ->
-/// (LEFT at the root) the Audio tab -> (RIGHT) the Subtitles tab, and round again. A step whose
+/// languages): Subtitles root -> Other languages -> back -> (LEFT at the root) the Audio tab ->
+/// (RIGHT) the Subtitles tab, and round again (Style opens Settings' subtitle style page, not a
+/// panel page, so it is not part of the cycle). A step whose
 /// preconditions do not hold (the menu is somewhere the script did not expect, e.g. a key was
 /// dropped) pops a page or restarts the cycle rather than pressing blind, so it re-syncs instead
 /// of drifting. `Other languages` is skipped when the item has none.
 fn submenuosc_next(step: u8, tab: c_int, depth: usize, has_other: bool) -> SubmenuStep {
-    use plx_appkit::track_menu::{StyleField, TrackRow};
+    use plx_appkit::track_menu::TrackRow;
     let press = |seat: Option<TrackRow>, key: Key, next: u8| SubmenuStep { seat, key, next };
     let left = Key::Left;
     let right = Key::Right;
     match (step, tab, depth) {
-        (0, 1, 0) => press(Some(TrackRow::Style), right, 1),
-        (1, 1, 1) => press(Some(TrackRow::OpenField(StyleField::Size)), right, 2),
-        (2, 1, 2) => press(None, left, 3),
-        (3, 1, 1) => press(None, left, if has_other { 4 } else { 6 }),
-        (4, 1, 0) => press(Some(TrackRow::OpenOther), right, 5),
-        (5, 1, 1) => press(None, left, 6),
-        (6, 1, 0) => press(None, left, 7),
-        (7, 0, 0) => press(None, right, 0),
+        (0, 1, 0) if has_other => press(Some(TrackRow::OpenOther), right, 1),
+        (0, 1, 0) => press(None, left, 3),
+        (1, 1, 1) => press(None, left, 2),
+        (2, 1, 0) => press(None, left, 3),
+        (3, 0, 0) => press(None, right, 0),
         // Off script: climb out of any page, then rejoin the cycle at the Subtitles root.
         (_, _, d) if d > 0 => press(None, left, step),
         (_, 0, _) => press(None, right, 0),
@@ -2157,7 +2165,7 @@ mod submenuosc_script_tests {
     fn the_cycle_pushes_pops_switches_tabs_and_comes_back_to_the_root() {
         let (seen, step) = walk(true);
         assert_eq!(step, 0);
-        assert!(seen.contains(&(1, 2)), "Style -> Size picker is reached: {seen:?}");
+        assert!(seen.contains(&(1, 1)), "the Other languages page is reached: {seen:?}");
         assert!(seen.contains(&(0, 0)), "the Audio tab is visited: {seen:?}");
         assert_eq!(seen.last(), Some(&(1, 0)));
         let (without, _) = walk(false);

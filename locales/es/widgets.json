@@ -266,5 +266,6 @@
   "widgets.live.next_at": "Después, a las {time}",
   "widgets.live.entry_none": "Ningún canal {number}",
   "widgets.live.entry_more": "+{count} más · ▲ ▼ para desplazar",
-  "widgets.live.playing": "Reproduciendo"
+  "widgets.live.playing": "Reproduciendo",
+  "widgets.tracks.style_font": "Fuente"
 }

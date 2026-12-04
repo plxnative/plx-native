@@ -262,5 +262,6 @@
   "widgets.live.next_at": "Në vijim në {time}",
   "widgets.live.entry_none": "Nuk ka kanal {number}",
   "widgets.live.entry_more": "+{count} të tjerë · ▲ ▼ për të lëvizur",
-  "widgets.live.playing": "Po luhet"
+  "widgets.live.playing": "Po luhet",
+  "widgets.tracks.style_font": "Shkronja"
 }

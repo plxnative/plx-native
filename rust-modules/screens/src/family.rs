@@ -74,6 +74,10 @@ pub enum SettingsPage {
     HudDetail(plx_data::hudpacks::Sha),
     HudAbout(plx_data::hudpacks::Sha),
     HudPreview(plx_data::hudpacks::Sha),
+    /// Settings > Audio & Subtitles > Subtitle style (and the player's Subtitles > Style): the one
+    /// full-screen page where every caption look is set, over sample pictures of several aspect ratios
+    /// (`preferences::placement`).
+    SubtitleStyle,
 }
 
 /// Which preference a [`SettingsPage::Picker`] edits. The parent page (`Playback` for the local ones,
@@ -81,32 +85,31 @@ pub enum SettingsPage {
 /// the NAME of the field lives here because the parent pushes it through this vocabulary rather
 /// than through the module that implements it (the module doc's rule).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The discriminants are explicit because the replay canon writes them (`SettingsPage::Picker`'s
+/// `*kind as u8`): 2, 3 and 4 were the retired Subtitle size, position and color pickers (all three
+/// are set on [`SettingsPage::SubtitleStyle`] now), and removing them renumbers nothing else.
 pub enum PickerKind {
-    Quality,
-    DirectPlay,
-    SubtitleSize,
-    SubtitlePosition,
-    /// The caption colour (`SubtitleTone`): white, yellow or a gray. Next to Size and Position.
-    SubtitleColor,
-    HdrOverlay,
-    NextEpisode,
-    SkipInterval,
-    DeckPress,
-    AudioLanguage,
-    SubtitleMode,
-    SubtitleLanguage,
-    ForcedSubtitles,
+    Quality = 0,
+    DirectPlay = 1,
+    HdrOverlay = 5,
+    NextEpisode = 6,
+    SkipInterval = 7,
+    DeckPress = 8,
+    AudioLanguage = 9,
+    SubtitleMode = 10,
+    SubtitleLanguage = 11,
+    ForcedSubtitles = 12,
     /// Settings > System > Interface resolution (install-wide; pushed from the Settings root).
-    UiResolution,
-    DetailAutoplay,
+    UiResolution = 13,
+    DetailAutoplay = 14,
     /// Optional immediate D-pad jumps.
-    InstantDpadSeeking,
+    InstantDpadSeeking = 15,
     /// The viewer's opt-in to the URI engine (Standard / Experimental).
-    UriEngine,
+    UriEngine = 16,
     /// Manual Dolby Vision override (Auto / Off).
-    DolbyVision,
-    IntroSkip,
-    CreditsSkip,
+    DolbyVision = 17,
+    IntroSkip = 18,
+    CreditsSkip = 19,
 }
 
 impl SettingsPage {
@@ -149,7 +152,7 @@ impl SettingsPage {
             | SettingsPage::HudGallery
             | SettingsPage::HudDetail(_)
             | SettingsPage::HudAbout(_) => true,
-            SettingsPage::HudPreview(_) | SettingsPage::ConsentStage(_) => false,
+            SettingsPage::HudPreview(_) | SettingsPage::SubtitleStyle | SettingsPage::ConsentStage(_) => false,
         }
     }
 
@@ -165,6 +168,7 @@ impl SettingsPage {
             SettingsPage::Picker(kind) => vec![SettingsPage::Root, kind.parent(), self],
             SettingsPage::PlayerHud => vec![SettingsPage::Root, SettingsPage::Playback, self],
             SettingsPage::UnderPostersDetails(_) => vec![SettingsPage::Root, SettingsPage::UnderPosters, self],
+            SettingsPage::SubtitleStyle => vec![SettingsPage::Root, SettingsPage::AudioSubtitles, self],
             page => vec![page],
         }
     }
@@ -175,7 +179,7 @@ impl PickerKind {
     pub fn parent(self) -> SettingsPage {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip => SettingsPage::Playback,
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor => SettingsPage::AudioSubtitles,
+            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
         }
     }
@@ -209,6 +213,7 @@ impl ScreenArg for SettingsPage {
             SettingsPage::HudDetail(..) => 118,
             SettingsPage::HudAbout(..) => 119,
             SettingsPage::HudPreview(..) => 120,
+            SettingsPage::SubtitleStyle => 123,
             SettingsPage::Diagnostics => 121,
         })
     }
@@ -256,6 +261,7 @@ impl LogicalState for SettingsPage {
             | SettingsPage::PlayerHud
             | SettingsPage::HudGallery
             | SettingsPage::Diagnostics
+            | SettingsPage::SubtitleStyle
             | SettingsPage::About => 0,
             SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) => *i,
             SettingsPage::Picker(kind) => *kind as u8,
@@ -287,6 +293,7 @@ impl LogicalState for SettingsPage {
             SettingsPage::HudDetail(..) => "hud-detail",
             SettingsPage::HudAbout(..) => "hud-about",
             SettingsPage::HudPreview(..) => "hud-preview",
+            SettingsPage::SubtitleStyle => "subtitle-style",
             SettingsPage::Diagnostics => "diagnostics",
         });
         if let SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) = self {
@@ -483,6 +490,7 @@ mod tests {
             SettingsPage::HudDetail(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudAbout(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudPreview(plx_data::hudpacks::Sha::of(b"test")),
+            SettingsPage::SubtitleStyle,
         ];
         let mut ids: Vec<u32> = pages.iter().map(|p| plx_ui::screen::ScreenArg::id(p).0).collect();
         ids.sort_unstable();

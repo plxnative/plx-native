@@ -679,49 +679,61 @@
     "value": "Direct Play",
     "description": "Settings, consent or sign-in UI: settings.playback.direct_play"
   },
-  "settings.playback.subtitle_size": {
-    "value": "Subtitle size",
-    "description": "Settings, consent or sign-in UI: the client-rendered subtitle caption's text size."
+  "settings.subtitle_style.font.inter": {
+    "value": "Inter (default)",
+    "description": "Subtitle style page, Font tab: the app's own typeface, the default."
   },
-  "settings.playback.subtitle_size.small": {
-    "value": "Small",
-    "description": "Subtitle size picker option: the smallest client-rendered caption size."
+  "settings.subtitle_style.font.lg_display": {
+    "value": "LG Display (the TV's own)",
+    "description": "Subtitle style page, Font tab: the television's own system typeface (LG Display), used from the set itself."
   },
-  "settings.playback.subtitle_size.medium": {
-    "value": "Medium",
-    "description": "Subtitle size picker option: the default client-rendered caption size."
+  "settings.subtitle_style.font.atkinson": {
+    "value": "Atkinson Hyperlegible",
+    "description": "Subtitle style page, Font tab: a typeface designed for legibility (by the Braille Institute). A name: keep it."
   },
-  "settings.playback.subtitle_size.large": {
-    "value": "Large",
-    "description": "Subtitle size picker option: a larger client-rendered caption size."
+  "settings.subtitle_style.font.open_sans": {
+    "value": "Open Sans",
+    "description": "Subtitle style page, Font tab: the Open Sans typeface. A name: keep it."
   },
-  "settings.playback.subtitle_size.extra_large": {
-    "value": "Extra Large",
-    "description": "Subtitle size picker option: a larger client-rendered caption size, one step below Huge."
+  "settings.subtitle_style.font.arimo": {
+    "value": "Arimo (Arial style)",
+    "description": "Subtitle style page, Font tab: the Arimo typeface, shaped like Arial (the classic subtitle look)."
   },
-  "settings.playback.subtitle_size.huge": {
-    "value": "Huge",
-    "description": "Subtitle size picker option: the largest client-rendered caption size."
+  "settings.subtitle_style.title": {
+    "value": "Subtitle style",
+    "description": "Settings row (Audio & Subtitles, Look group) and page title: the one page where the position, size, font and color of text subtitles are set over sample pictures. Also opened by Style in the player's Subtitles menu."
   },
-  "settings.playback.subtitle_position": {
-    "value": "Subtitle position",
-    "description": "Settings, consent or sign-in UI: how high above the bottom edge the client-rendered subtitle caption sits."
+  "settings.subtitle_style.copy": {
+    "value": "Position, size, font and color of text subtitles, set on one page over sample pictures of several aspect ratios. Picture and styled subtitles keep their own look, though a gray dims them too. Also under Style in the player's Subtitles menu.",
+    "description": "The sentence beside the Subtitle style row (Settings > Audio & Subtitles). 'Picture subtitles' are image-based ones (PGS, VobSub), 'styled' ones are scripts that set their own look (ASS/SSA). No jargon."
   },
-  "settings.playback.subtitle_position.low": {
-    "value": "Low",
-    "description": "Subtitle position picker option: the caption sits near the bottom edge (the default)."
+  "settings.subtitle_style.aspect": {
+    "value": "Aspect",
+    "description": "Subtitle style page: tab label (one word if possible) for the sample picture's shape, its aspect ratio (16:9, 2.39:1, 4:3...). Up and Down on it show the next picture."
   },
-  "settings.playback.subtitle_position.middle": {
-    "value": "Middle",
-    "description": "Subtitle position picker option: the caption sits further up the picture."
+  "settings.subtitle_style.hint_change": {
+    "value": "Up / Down  Change",
+    "description": "Subtitle style page key hint: the remote's Up and Down buttons, two spaces, then what they do (change the focused setting). Keep the two spaces."
   },
-  "settings.playback.subtitle_position.high": {
-    "value": "High",
-    "description": "Subtitle position picker option: the caption sits near the top of the safe area."
+  "settings.subtitle_style.hint_choose": {
+    "value": "Left / Right  Choose setting",
+    "description": "Subtitle style page key hint: the remote's Left and Right buttons, two spaces, then what they do (move between the settings in the top row). Keep the two spaces."
   },
-  "settings.playback.subtitle_color": {
-    "value": "Subtitle color",
-    "description": "Settings, consent or sign-in UI: the color of the client-rendered subtitle caption's text (white, yellow or a gray)."
+  "settings.subtitle_style.sample": {
+    "value": "This is how your subtitles will look.\nMove them to where they read best.",
+    "description": "The two-line sample subtitle drawn over the sample picture in the chosen position, size, font and color. Keep it two short lines (it is drawn at up to twice the normal subtitle size)."
+  },
+  "settings.subtitle_style.hint_save": {
+    "value": "OK  Save",
+    "description": "Subtitle style page key hint: the remote's OK button, two spaces, then what it does (save every setting changed on the page). Keep the two spaces."
+  },
+  "settings.subtitle_style.hint_cancel": {
+    "value": "Back  Cancel",
+    "description": "Subtitle style page key hint: the remote's Back button, two spaces, then what it does (leave without saving). Keep the two spaces."
+  },
+  "settings.subtitle_style.credit": {
+    "value": "Pictures: Big Buck Bunny, Sintel · © Blender Foundation · CC BY 3.0",
+    "description": "Attribution under the Subtitle style page's sample pictures (Creative Commons Attribution 3.0). Translate only the word 'Pictures'; titles, names and the license stay as they are."
   },
   "settings.playback.hdr_overlay": {
     "value": "HDR overlay brightness",
@@ -834,18 +846,6 @@
   "settings.playback.direct_play.copy": {
     "value": "Auto plays the original file when this television can; otherwise your Plex server converts it. Disabled always converts. Force skips every check: for troubleshooting only.",
     "description": "Explanation under the title of the Direct Play picker. Names its three modes in order: Auto, Disabled and Force (the picker's third option, 'Force Direct Play (advanced)'). While Force is on the Force note replaces it."
-  },
-  "settings.playback.subtitle_size.copy": {
-    "value": "How large subtitle text is. Picture and styled subtitles keep their own size. Also under Style in the player's Subtitles menu.",
-    "description": "Explanation under the title of the Subtitle size picker. Picture subtitles (PGS, VobSub) and styled (ASS/SSA) subtitles carry their own geometry, so the setting does not reach them; the same control is the Size row under Style on the Subtitles tab of the player's track menu."
-  },
-  "settings.playback.subtitle_position.copy": {
-    "value": "How high subtitles sit on the picture. Picture and styled subtitles keep their own position. Also under Style in the player's Subtitles menu.",
-    "description": "Explanation under the title of the Subtitle position picker. Picture subtitles (PGS, VobSub) and styled (ASS/SSA) subtitles carry their own geometry, so the setting does not reach them; the same control is the Position row under Style on the Subtitles tab of the player's track menu."
-  },
-  "settings.playback.subtitle_color.copy": {
-    "value": "The color of subtitle text. Styled subtitles keep their own colors, and white text in them follows the pick; picture subtitles never do. The grays dim every subtitle. Also under Color in the player's Subtitles menu.",
-    "description": "Explanation under the title of the Subtitle color picker. Styled (ASS/SSA) subtitles keep their own colors, but text they draw in plain white (the default ink) follows the chosen color; picture subtitles (PGS, VobSub) carry their own colors and a color choice such as yellow never reaches them; the gray choices dim every subtitle. The same control is the Color row on the Subtitles tab of the player's track menu."
   },
   "settings.playback.hdr_overlay.copy": {
     "value": "How bright the player's controls and subtitles are during HDR and Dolby Vision, when the TV draws them much brighter. Lower it if they dazzle. 100% leaves them as they are.",
@@ -1592,7 +1592,9 @@
   "settings.hud.remove_named": {
     "value": "Remove {name}",
     "description": "Settings > Playback > Player HUD: the label of an installed package's removal row; {name} is the package's own name (draft copy).",
-    "args": {"name": "str"}
+    "args": {
+      "name": "str"
+    }
   },
   "settings.hud.remove_detail": {
     "value": "Deletes this HUD from the television. If it was in use, the built-in HUD is used instead.",
@@ -1605,7 +1607,9 @@
   "settings.hud.unfit_detail": {
     "value": "This HUD doesn't fit in {language}, so the built-in HUD is shown instead. Choose another HUD, or switch to a language it fits.",
     "description": "Settings > Playback > Player HUD: beside a HUD that does not fit the current language while its row has focus. {language} is the language's own name.",
-    "args": {"language": "str"}
+    "args": {
+      "language": "str"
+    }
   },
   "settings.hud.newer_detail": {
     "value": "This HUD was made for a newer PlxNative. Update the app to use it, or choose another HUD.",

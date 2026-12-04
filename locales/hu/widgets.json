@@ -262,5 +262,6 @@
   "widgets.live.next_at": "Következik: {time}",
   "widgets.live.entry_none": "Nincs {number} csatorna",
   "widgets.live.entry_more": "+{count} további · ▲ ▼ a görgetéshez",
-  "widgets.live.playing": "Játszik"
+  "widgets.live.playing": "Játszik",
+  "widgets.tracks.style_font": "Betűtípus"
 }

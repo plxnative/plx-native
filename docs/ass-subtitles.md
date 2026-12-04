@@ -4,8 +4,8 @@ Direct playback preserves the authored script: styles, positioned signs, overlap
 drawings, font attachments, movement and karaoke. A re-encode still burns the
 selected subtitle on the server; over a remux the app draws a sidecar, and an embedded track when
 the link is local and the Part is 1..=30000 kbps, and otherwise the server burns it. ASS/SSA retains its authored layout.
-The viewer's timing control applies to every subtitle, and so does a gray tone (Settings > Audio &
-subtitles > Subtitle color, or the Color section of the player's Subtitles menu), which only dims
+The viewer's timing control applies to every subtitle, and so does a gray tone (the Color tab of
+Settings > Audio & subtitles > Subtitle style, also opened by Style in the player's Subtitles menu), which only dims
 the drawn bitmaps. A COLOR tone (Yellow) is different: it is the default colour of a synthesized
 text track (below), and in an authored ASS/SSA script (embedded, or a sidecar file, including a
 converted SubRip that reaches the app as an ASS track) it replaces the PrimaryColour of every style

@@ -266,5 +266,6 @@
   "widgets.live.next_at": "Ensuite à {time}",
   "widgets.live.entry_none": "Aucune chaîne {number}",
   "widgets.live.entry_more": "+{count} de plus · ▲ ▼ pour défiler",
-  "widgets.live.playing": "En cours"
+  "widgets.live.playing": "En cours",
+  "widgets.tracks.style_font": "Police"
 }

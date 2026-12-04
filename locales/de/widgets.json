@@ -262,5 +262,6 @@
   "widgets.live.next_at": "Danach um {time}",
   "widgets.live.entry_none": "Kein Sender {number}",
   "widgets.live.entry_more": "+{count} weitere · ▲ ▼ zum Scrollen",
-  "widgets.live.playing": "Läuft"
+  "widgets.live.playing": "Läuft",
+  "widgets.tracks.style_font": "Schrift"
 }

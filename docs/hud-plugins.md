@@ -1016,7 +1016,7 @@ opener, through ONE shared placer.
 - The gap. `theme::layout::PLAYER_MENU_GAP = 28.0`, named (it is 792 - 764 today, F20, and `PANEL_GAP` is
   24), replaces `PLAYER_MENU_BOTTOM`; classic's bottom edge stays 764.
 - The need. `need_h` is the tallest page the menu can show with app-owned rows (More: the Quality page with
-  Auto, about 600 px per `more_menu.rs:592-602`; Tracks: its tallest Style page), measured in every shipped
+  Auto, about 600 px per `more_menu.rs:592-602`; Tracks: its tallest app-owned page), measured in every shipped
   language; a server-length list (audio and subtitle tracks) may exceed it and scrolls. Classic's room above
   its row is 764 - 54 = 710. The track menu's cap moves from `bottom - 60` (704) to the room (710), and
   More's from `bottom * 0.86` (657) to 710: settled classic frames change only when a list is taller than

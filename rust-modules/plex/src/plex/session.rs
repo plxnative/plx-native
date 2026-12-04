@@ -63,7 +63,7 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-    SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
+    SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
@@ -1066,33 +1066,85 @@ impl SubtitleTone {
     }
 }
 
+/// The persisted typeface of the client-rendered text subtitles — one per PROFILE, like
+/// [`SubtitleTone`]. The synthesized text-subtitle style names it (`media::player::text_style`'s
+/// `FontFace` holds each face's family, file and metrics); authored ASS/SSA keeps its own fonts and
+/// picture subtitles have none. Absence is `Inter`, the face every build before this preference
+/// drew. `LgDisplay` is the television's own system typeface, read from the set's font directory
+/// rather than shipped; a set without it draws Inter. Spelling on disk is explicit, like every other
+/// persisted ladder here.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleFont {
+    #[default]
+    #[serde(rename = "inter")]
+    Inter,
+    #[serde(rename = "lg_display")]
+    LgDisplay,
+    #[serde(rename = "atkinson")]
+    Atkinson,
+    #[serde(rename = "open_sans")]
+    OpenSans,
+    #[serde(rename = "arimo")]
+    Arimo,
+}
+
+impl SubtitleFont {
+    /// Every face, in the order the pickers list them.
+    pub const LADDER: [SubtitleFont; 5] = [
+        SubtitleFont::Inter,
+        SubtitleFont::LgDisplay,
+        SubtitleFont::Atkinson,
+        SubtitleFont::OpenSans,
+        SubtitleFont::Arimo,
+    ];
+
+    /// An in-memory index back to a face — out of range is `Inter`, never a neighbouring face, for
+    /// the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
+    pub fn from_index(i: u8) -> SubtitleFont {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&f| f == self).unwrap_or(0) as u8
+    }
+}
+
 /// The persisted subtitle text sizes, smallest first — one per PROFILE, like [`SubtitleTone`]: a
 /// legible caption size is as much about the viewer's eyes as the panel and the couch distance, and
 /// two people on one couch differ. A profile that has not picked reads the install's older key.
 /// Absence is `Medium`, which is the caption face every build before this
 /// preference drew (`appkit::player_hud`'s hardcoded `sz = 36`). Spelling on disk is explicit, like
 /// every other persisted ladder here.
-#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubtitleSize {
-    #[serde(rename = "small")]
-    Small,
-    #[default]
-    #[serde(rename = "medium")]
-    Medium,
-    #[serde(rename = "large")]
-    Large,
-    #[serde(rename = "extra_large")]
-    ExtraLarge,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SubtitleSize(u16);
+
+impl Default for SubtitleSize {
+    fn default() -> Self {
+        Self::Medium
+    }
+}
+
+#[allow(non_upper_case_globals)]
+impl SubtitleSize {
+    /// The five named sizes the pickers list, as percentages of the Medium face; the scales every
+    /// build before the Custom size drew them at (`media::player::text_style::size_scale`).
+    pub const Small: SubtitleSize = SubtitleSize(78);
+    pub const Medium: SubtitleSize = SubtitleSize(100);
+    pub const Large: SubtitleSize = SubtitleSize(125);
+    pub const ExtraLarge: SubtitleSize = SubtitleSize(150);
     /// Added on top of the ladder rather than by moving the other rungs up, so no saved pick
     /// changes size. A build from before it reads `"huge"` as a value it cannot parse: the
     /// per-profile field falls back to the install's older value and the install key to `Medium`
     /// (both are parsed softly), never a failed load.
-    #[serde(rename = "huge")]
-    Huge,
-}
+    pub const Huge: SubtitleSize = SubtitleSize(180);
 
-impl SubtitleSize {
-    /// Every rung, smallest first — the order the picker lists them in.
+    /// The smallest and largest Custom size, and one Up/Down step of the subtitle style page.
+    pub const MIN_PCT: u16 = 50;
+    pub const MAX_PCT: u16 = 200;
+    pub const STEP_PCT: u16 = 5;
+
+    /// The named sizes, smallest first — the order the pickers list them in. Any other percentage
+    /// is a Custom size, set on Settings' subtitle style page.
     pub const LADDER: [SubtitleSize; 5] = [
         SubtitleSize::Small,
         SubtitleSize::Medium,
@@ -1101,49 +1153,217 @@ impl SubtitleSize {
         SubtitleSize::Huge,
     ];
 
-    /// An in-memory index back to a rung — out of range is `Medium`, never a neighbouring rung,
-    /// for the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
+    /// The size `pct` percent of Medium, clamped to [`Self::MIN_PCT`]..=[`Self::MAX_PCT`].
+    pub const fn from_percent(pct: u16) -> SubtitleSize {
+        let pct = if pct < Self::MIN_PCT { Self::MIN_PCT } else if pct > Self::MAX_PCT { Self::MAX_PCT } else { pct };
+        SubtitleSize(pct)
+    }
+
+    /// The size as a percentage of the Medium face.
+    pub const fn percent(self) -> u16 {
+        self.0
+    }
+
+    /// Is this one of the named sizes, rather than a Custom one?
+    pub fn is_preset(self) -> bool {
+        Self::LADDER.contains(&self)
+    }
+
+    /// The size `steps` [`Self::STEP_PCT`] larger (smaller, for a negative count), clamped.
+    pub fn stepped(self, steps: i32) -> SubtitleSize {
+        let pct = self.0 as i32 + steps * Self::STEP_PCT as i32;
+        Self::from_percent(pct.clamp(0, u16::MAX as i32) as u16)
+    }
+
+    /// An in-memory index back to a named size — out of range is `Medium`, never a neighbouring
+    /// rung, for the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
     pub fn from_index(i: u8) -> SubtitleSize {
         Self::LADDER.get(i as usize).copied().unwrap_or(SubtitleSize::Medium)
     }
 
+    /// The named size's index on [`Self::LADDER`]; a Custom size reads as Medium's.
     pub fn index(self) -> u8 {
         Self::LADDER.iter().position(|&s| s == self).unwrap_or(1) as u8
     }
+
+    /// The on-disk spelling of the named sizes, which older builds parse.
+    fn legacy_name(self) -> Option<&'static str> {
+        match self {
+            Self::Small => Some("small"),
+            Self::Medium => Some("medium"),
+            Self::Large => Some("large"),
+            Self::ExtraLarge => Some("extra_large"),
+            Self::Huge => Some("huge"),
+            _ => None,
+        }
+    }
 }
 
-/// The persisted subtitle vertical placements, lowest first — one per profile, like [`SubtitleTone`].
-/// Absence is `Low`, which is where every build before this preference drew the caption
-/// (`media::player::text_style`'s fixed `SUB_BASE_Y` baseline, lifted to the HUD's `HudBand` ceiling). Only the plain-text caption draw
-/// moves with this; image (PGS/VobSub) captions and native ASS/SSA keep their own placement
-/// (`docs/ass-subtitles.md`).
-#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubtitlePosition {
-    #[default]
-    #[serde(rename = "low")]
-    Low,
-    #[serde(rename = "middle")]
-    Middle,
-    #[serde(rename = "high")]
-    High,
+/// A named size keeps its spelling (`"small"` ... `"huge"`), so a pick of one of them reads back the
+/// same on an older build; a Custom size is written as its percentage, which an older build reads
+/// as Medium (the field is parsed softly).
+impl Serialize for SubtitleSize {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.legacy_name() {
+            Some(name) => s.serialize_str(name),
+            None => s.serialize_u16(self.0),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SubtitleSize {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Name(String),
+            Pct(u64),
+        }
+        match Wire::deserialize(d)? {
+            Wire::Name(name) => match name.as_str() {
+                "small" => Ok(Self::Small),
+                "medium" => Ok(Self::Medium),
+                "large" => Ok(Self::Large),
+                "extra_large" => Ok(Self::ExtraLarge),
+                "huge" => Ok(Self::Huge),
+                _ => Err(serde::de::Error::unknown_variant(&name, &["small", "medium", "large", "extra_large", "huge"])),
+            },
+            // Outside the range is not a size this build drew: refused, so the soft parse reads the
+            // field's fallback rather than a clamp to an end of the range.
+            Wire::Pct(pct) if (Self::MIN_PCT as u64..=Self::MAX_PCT as u64).contains(&pct) => Ok(Self(pct as u16)),
+            Wire::Pct(pct) => Err(serde::de::Error::custom(format!("subtitle size {pct}% is outside 50-200"))),
+        }
+    }
+}
+
+/// The persisted subtitle vertical placement: the gap, in logical px of the 1920x1080 canvas,
+/// between the bottom of the screen and the bottom of the caption block — one per profile, like
+/// [`SubtitleTone`]. The picker offers every [`Self::STEP_PX`] from [`Self::MIN_PX`] to
+/// [`Self::MAX_PX`], so a caption can sit below the old Low rung, right at the frame's bottom edge,
+/// as well as anywhere above it. Absence is [`Self::LOW`] (100 px), where every build before this
+/// preference drew the caption (`media::player::text_style`'s fixed `SUB_BASE_Y` baseline,
+/// lifted to the HUD's `HudBand` ceiling). The three rungs older builds offered keep their spelling on disk (`"low"`,
+/// `"middle"`, `"high"`), so a pick of one of them reads back the same on an older build; any other
+/// gap is written as its number of px, which an older build reads as Low (the field is parsed
+/// softly). Only the plain-text caption draw moves with this; image (PGS/VobSub) captions and
+/// native ASS/SSA keep their own placement (`docs/ass-subtitles.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SubtitlePosition(u16);
+
+impl Default for SubtitlePosition {
+    fn default() -> Self {
+        Self::LOW
+    }
 }
 
 impl SubtitlePosition {
-    /// Every rung, lowest first — the order the picker lists them in.
-    pub const LADDER: [SubtitlePosition; 3] = [
-        SubtitlePosition::Low,
-        SubtitlePosition::Middle,
-        SubtitlePosition::High,
-    ];
+    /// The lowest gap the picker offers: the caption's last line box ends this far above the
+    /// bottom of the screen.
+    pub const MIN_PX: u16 = 10;
+    /// The highest gap the picker offers: the old High rung.
+    pub const MAX_PX: u16 = 420;
+    /// The distance between two neighbouring rungs.
+    pub const STEP_PX: u16 = 10;
 
-    /// An in-memory index back to a rung — out of range is `Low`, never a neighbouring rung, for
-    /// the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
-    pub fn from_index(i: u8) -> SubtitlePosition {
-        Self::LADDER.get(i as usize).copied().unwrap_or(SubtitlePosition::Low)
+    /// The three rungs older builds offered, at the gaps they drew: Low lifted nothing above the
+    /// 100 px base, Middle 160 px and High 320 px.
+    pub const LOW: SubtitlePosition = SubtitlePosition(100);
+    pub const MIDDLE: SubtitlePosition = SubtitlePosition(260);
+    pub const HIGH: SubtitlePosition = SubtitlePosition(420);
+
+    /// The named placements the pickers list (Settings and the player's Style menu), lowest first.
+    /// Any other gap on the ladder is a Custom placement, set on Settings' subtitle style page.
+    pub const PRESETS: [SubtitlePosition; 3] = [Self::LOW, Self::MIDDLE, Self::HIGH];
+
+    /// Is this one of the [`Self::PRESETS`], rather than a Custom gap?
+    pub fn is_preset(self) -> bool {
+        Self::PRESETS.contains(&self)
     }
 
-    pub fn index(self) -> u8 {
-        Self::LADDER.iter().position(|&p| p == self).unwrap_or(0) as u8
+    /// The rung `steps` [`Self::STEP_PX`] above this one (below, for a negative count), clamped to
+    /// the ladder.
+    pub fn stepped(self, steps: i32) -> SubtitlePosition {
+        let px = self.0 as i32 + steps * Self::STEP_PX as i32;
+        Self::from_gap_px(px.max(0) as u32)
+    }
+
+    /// How many rungs the ladder has.
+    pub const RUNGS: usize = ((Self::MAX_PX - Self::MIN_PX) / Self::STEP_PX + 1) as usize;
+
+    /// Every rung, lowest first — the order the picker lists them in.
+    pub const LADDER: [SubtitlePosition; Self::RUNGS] = {
+        let mut ladder = [SubtitlePosition(Self::MIN_PX); Self::RUNGS];
+        let mut i = 0;
+        while i < Self::RUNGS {
+            ladder[i] = SubtitlePosition(Self::MIN_PX + i as u16 * Self::STEP_PX);
+            i += 1;
+        }
+        ladder
+    };
+
+    /// The rung nearest `px`, clamped to the ladder: a stored gap this build does not offer reads
+    /// as its closest neighbour, never as an off-ladder value.
+    pub fn from_gap_px(px: u32) -> SubtitlePosition {
+        let px = px.clamp(Self::MIN_PX as u32, Self::MAX_PX as u32);
+        let step = Self::STEP_PX as u32;
+        let rung = (px - Self::MIN_PX as u32 + step / 2) / step;
+        Self::LADDER[(rung as usize).min(Self::RUNGS - 1)]
+    }
+
+    /// The gap under the caption block, in logical px.
+    pub const fn gap_px(self) -> u16 {
+        self.0
+    }
+
+    /// An in-memory index back to a rung — out of range is `LOW`, never a neighbouring rung, for
+    /// the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
+    pub fn from_index(i: u8) -> SubtitlePosition {
+        Self::LADDER.get(i as usize).copied().unwrap_or(SubtitlePosition::LOW)
+    }
+
+    /// The rung's index on [`Self::LADDER`]. Every value is on the ladder (the field is private and
+    /// every constructor snaps), so this is exact.
+    pub const fn index(self) -> u8 {
+        ((self.0 - Self::MIN_PX) / Self::STEP_PX) as u8
+    }
+
+    /// The on-disk spelling of the three rungs older builds offered, which they still parse.
+    fn legacy_name(self) -> Option<&'static str> {
+        match self {
+            Self::LOW => Some("low"),
+            Self::MIDDLE => Some("middle"),
+            Self::HIGH => Some("high"),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for SubtitlePosition {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.legacy_name() {
+            Some(name) => s.serialize_str(name),
+            None => s.serialize_u16(self.0),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SubtitlePosition {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Name(String),
+            Px(u64),
+        }
+        match Wire::deserialize(d)? {
+            Wire::Name(name) => match name.as_str() {
+                "low" => Ok(Self::LOW),
+                "middle" => Ok(Self::MIDDLE),
+                "high" => Ok(Self::HIGH),
+                _ => Err(serde::de::Error::unknown_variant(&name, &["low", "middle", "high"])),
+            },
+            Wire::Px(px) => Ok(Self::from_gap_px(px.min(u32::MAX as u64) as u32)),
+        }
     }
 }
 

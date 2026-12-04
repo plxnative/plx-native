@@ -225,8 +225,8 @@ pub mod layout {
     /// Reading column for Settings, consent and the shared route-page family.
     /// Independent of the wider full-bleed hero column so adjacent tables retain their measure.
     pub const ROUTE_COPY_W: f32 = 660.0;
-    /// Narrowest an in-player popover (Tracks, More) is drawn, at 1080p. A small page (Style, a
-    /// Size / Position / Color picker, the More menu) would otherwise shrink to its labels and wrap
+    /// Narrowest an in-player popover (Tracks, More) is drawn, at 1080p. A small page (a language
+    /// page, the More menu) would otherwise shrink to its labels and wrap
     /// its note into a column too narrow to read; this floor keeps it a panel. A FLOOR only: wider
     /// content still grows the panel up to `ui::table::MENU_MAX_W`.
     pub const PLAYER_MENU_MIN_W: f32 = 440.0;

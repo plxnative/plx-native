@@ -57,6 +57,11 @@ use plx_machine::present::{PresentEvent, Provenance, ResourceKind};
 /// handle this separately from authenticated media servers and verify the content digest.
 pub const CONTENT_SOURCE: u16 = u16::MAX;
 
+/// The key prefix of a picture shipped in the app's own install directory: `/plx/bundled/<file>`, with
+/// `<file>` a plain `[a-z0-9-]+.jpg|png` filename. Asked for under [`CONTENT_SOURCE`] (credential-free, no
+/// server); the source reads the file from the install directory instead of fetching anything.
+pub const BUNDLED_PREFIX: &str = "/plx/bundled/";
+
 /// What a prefetch did — which is what lets a caller spend exactly ONE key per frame: a prefetch
 /// loop walks its candidates and stops at the first `Claimed`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

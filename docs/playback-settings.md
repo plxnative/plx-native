@@ -2,14 +2,25 @@
 
 Settings has **Video & playback** and **Audio & subtitles** pages. **Video & playback** holds
 Video (quality, Direct Play, Dolby Vision, Playback engine), Player (skip interval, D-pad seeking, HDR overlay,
-intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle size,
-position and color live in the Look group of **Audio & subtitles**: this app's own settings, kept per profile
-and never sent to the account. **Subtitle color** is White (the default, the look of every earlier
-build), Yellow (a bright yellow for readability) or one of five grays that only dim the caption
-for HDR; it is the same pick as the Color section of the player's Subtitles menu. A color
+intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle position,
+size, font and color live in the Look group of **Audio & subtitles**, on one **Subtitle style** page: this
+app's own settings, kept per profile and never sent to the account. The page (also opened by Style in the
+player's Subtitles menu, which pauses the playback first) fills the screen with a sample picture at one of
+five aspect ratios (16:9, 1.85:1, 2.00:1, 2.39:1, 4:3; Big Buck Bunny and Sintel, credited on the page)
+and draws a two-line sample subtitle over it exactly as the player draws a plain-text cue. Its top row is
+the shared preview chrome (a Back button and a tab per setting: Position, Size, Font, Color, Aspect); Left
+and Right travel the tabs and Up and Down change the focused one, and the sample follows at once.
+**Position** is the gap between the caption's last line and the picture's bottom edge, 10 to 420 px in
+10 px steps (the old Low, Middle and High read as 100, 260 and 420); **Size** is a percentage of the
+normal face, 50 to 200 % in 5 % steps (the old Small to Huge read as 78 to 180 %); **Font** is Inter (the
+default), the television's own LG Display, or one of three free fonts shipped with the app (Atkinson
+Hyperlegible, Open Sans, Arimo; `THIRD-PARTY-NOTICES.md` 2.3a), letters a font lacks drawn in Inter. OK
+saves every setting the page changed, Back leaves without saving. **Subtitle color** is White (the
+default, the look of every earlier build), Yellow (a bright yellow for readability) or one of five grays
+that only dim the caption for HDR. A color
 (yellow) is the default color of text subtitles (SubRip, WebVTT and the other text codecs), so a
 cue's own inline colors still win (except an explicit white `<font color="#ffffff">`, which many SubRip files
-wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. This row has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, shows the colors that track cannot take dimmed with the reason (the stored pick stays). The dark outline stays under every color. These settings are saved on this television, **per profile**: each
+wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. The style page has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, says under its Style row what that track does not take (the stored pick stays). The dark outline stays under every color. These settings are saved on this television, **per profile**: each
 Plex Home profile keeps its own picks, and a profile that has not chosen yet starts from the value
 the television held before profiles had their own. The page follows a profile switch (Settings itself closes on one). Each row states its own
 explanation beside the table; the page's fallback sentence ("Playback settings for Maya.", naming
