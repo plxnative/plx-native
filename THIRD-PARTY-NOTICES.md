@@ -540,9 +540,9 @@ host, a request to that host starts there instead of repeating the handshake the
 redirect is a request of its own, verified against the television's own store, and is offered this
 file only if its target is itself a `*.plex.direct` name that fails the same way.
 
-The Watch Party runtime (`rust-modules/src/app/adapters/watch_party.rs`) also uses this file, as the CA
-file of its `wss://` connections to the Open Watch Party relays (2.9), whose certificates Let's Encrypt
-issues. When the file is missing, those connections use the television's own store.
+The Watch Party runtime's `wss://` connections to the Open Watch Party relays (2.9) take the same
+retry, for any host name: when the television's own store lacks the issuer, the connection is
+retried once against this file (`rust-modules/net/src/net/connect_only.rs`).
 
 ### 2.8 The Tizen package: SDL2, SDL2_ttf and FreeType, statically linked into `libplx.so`, and the ASS renderer beside it
 

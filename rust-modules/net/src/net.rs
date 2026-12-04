@@ -178,9 +178,9 @@ const CURLOPT_PINNEDPUBLICKEY: c_int = 10230;
 
 /// `CURLOPT_CAINFO` (OBJECTPOINT + 65) — a path to a PEM bundle to verify the peer against,
 /// INSTEAD of whatever trust store this firmware shipped with in 2019. Production sets it in two
-/// places only: [`Tls::CaBundle`] (the telemetry bundle, and `le-roots.pem` for an Open Watch Party
-/// relay's `wss://`) and [`keypin::apply_roots`] (the `*.plex.direct` fallback, after the device
-/// store has already said no).
+/// places only: [`Tls::CaBundle`] (the telemetry bundle) and the bundled public roots after the
+/// device store has already said no ([`keypin::apply_roots`] for a `*.plex.direct` request,
+/// [`connect_only::open`] for a `wss://`).
 ///
 /// **It is not pinning and must not be read as pinning**, which is the confusion
 /// [`CURLOPT_PINNEDPUBLICKEY`]'s own doc exists to prevent from the other side: this selects which
@@ -1101,6 +1101,10 @@ mod loopback_pms {
             let issuer = self.issuer_der.clone().expect("only a CA-issued leaf has an issuer to serve");
             self.chain_tail = vec![issuer];
             self
+        }
+
+        pub fn server_config(&self) -> Arc<rustls::ServerConfig> {
+            tls_config(self)
         }
     }
 
@@ -3219,8 +3223,8 @@ pub mod keypin {
     /// that name belongs to [`super::post_ca`]'s telemetry bundle, which is a different trust
     /// decision for a different set of hosts.
     pub const ROOTS_FILE: &str = "le-roots.pem";
-    /// The only host names the roots-mode fallback offers the bundle for; a relay's `wss://` sets it
-    /// outright.
+    /// The only host names a request's roots-mode fallback offers the bundle for; a `wss://` has its
+    /// own ([`super::connect_only::open`]).
     const PLEX_DIRECT_SUFFIX: &str = ".plex.direct";
 
     /// libcurl 60 with a date verify result: the one failure a wrong clock explains.
@@ -3233,7 +3237,7 @@ pub mod keypin {
     /// 2/20/21 share nothing), which is what lets key mode and roots mode coexist without a
     /// precedence rule: a failure is one or the other, and a failure that is neither (a name
     /// mismatch, a self-signed leaf, a refused connection) gets neither.
-    fn is_untrusted_issuer(rc: c_int, verify: Option<c_long>) -> bool {
+    pub(super) fn is_untrusted_issuer(rc: c_int, verify: Option<c_long>) -> bool {
         rc == TLS_VERIFY_FAILED
             && matches!(verify, Some(X509_NO_ISSUER | X509_NO_LOCAL_ISSUER | X509_NO_LEAF_SIGNATURE_KEY))
     }
@@ -3294,9 +3298,9 @@ pub mod keypin {
     /// request then fails as it always did, with the strict attempt's own verify result, instead of
     /// handing libcurl a `CURLOPT_CAINFO` it cannot load (rc 77 on every `*.plex.direct` request
     /// that lacked an issuer). Fail-closed either way; said once per process, since it does not
-    /// change between requests. An Open Watch Party relay's `wss://` uses it too, and on `None`
-    /// verifies against the device store instead.
-    pub fn roots_bundle() -> Option<String> {
+    /// change between requests. A `wss://` whose issuer the device store lacks is retried against it
+    /// too ([`super::connect_only::open`]).
+    pub(super) fn roots_bundle() -> Option<String> {
         #[cfg(any(test, feature = "test-support"))]
         let path = test_roots::get().map_or_else(|| plx_base::paths::in_app_dir(ROOTS_FILE), std::path::PathBuf::from);
         #[cfg(not(any(test, feature = "test-support")))]

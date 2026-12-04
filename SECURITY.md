@@ -59,9 +59,9 @@ looking at:
   if its target is itself a `*.plex.direct` name that fails the same way.
   When the bundle verifies the chain and only the dates fail (a wrong clock too), the remembered
   key above is still tried.
-  An Open Watch Party relay's `wss://` is verified with the CA file set to `le-roots.pem`, since
-  the relays chain to those roots, with no remembered-key retry; without the file it uses the
-  television's own store (`app/adapters/watch_party.rs`). Stable builds refuse
+  An Open Watch Party relay's `wss://` takes the same fallback, for any host name: the television's
+  own store first, then one retry against `le-roots.pem` when that store lacks the issuer, with no
+  remembered-key retry (`net/connect_only.rs`). Stable builds refuse
   any PMS control or media URL that would carry a Plex token over plaintext HTTP, with one
   consented exception: a server that answers only unencrypted at a numeric private address on the
   television's own network, where the person answered "Connect without encryption?" for that
