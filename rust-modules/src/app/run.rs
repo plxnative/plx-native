@@ -1562,7 +1562,7 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
             // `Edge::Repeat` as `press.note_alive`, so a swallowed beat is a hold that
             // looks like a lost key-up and springs back without activating.
             let ok = is_ok(sym);
-            if ok || app.modal_repeat.ready(tree_tick.ms) {
+            if ok || admit_held_repeat(&mut app.modal_repeat, &app.pages, tree_tick.ms) {
                 app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, plx_machine::machine::Source::Sdl));
             }
             return;
@@ -4117,6 +4117,17 @@ fn controlled_replay(app: &App) -> bool {
     app.boot_initial.is_some() && matches!(&app.rec, super::recorder::Recplay::Replaying(_))
 }
 
+fn admit_held_repeat(
+    gate: &mut RepeatGate,
+    pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    now: u32,
+) -> bool {
+    match super::bridge::held_step_ms(pages) {
+        Some(ms) => gate.paced(now, ms),
+        None => gate.ready(now),
+    }
+}
+
 /// The same bounded physical-key bookkeeping for controlled recording and supplied replay.
 /// The original source and event timestamp survive; replay does not synthesize a new SDL time.
 unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::InputEvent<u32>) {
@@ -4154,7 +4165,7 @@ unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::Input
     match edge {
         Edge::Up => on_key_up(sym, &mut app.down_sym),
         Edge::Repeat if sym == app.down_sym => {
-            if !app.modal_repeat.ready(event.at.ms) { return; }
+            if !admit_held_repeat(&mut app.modal_repeat, &app.pages, event.at.ms) { return; }
         }
         _ => {
             app.last_input = event.at.ms;
