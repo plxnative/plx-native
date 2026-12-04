@@ -98,19 +98,20 @@ pub struct Shelf {
     landing: Landing,
 }
 
-/// Cohesive edge-paging state for one [`Shelf`], preventing partial resets from leaving a stale
-/// `flight` behind after a landing settles or clearing an active flight inconsistently.
+/// Cohesive edge-paging state for one [`Shelf`], keeping `CardEvent::Want` look-ahead
+/// deduplication separate from edge-ask latches so an early `Want` never blocks a later edge ask.
 struct ShelfPaging {
     epoch: u32,
     flight: Option<PageEdge>,
-    asked_after: Option<(usize, usize)>,
+    want_after: Option<(usize, usize)>,
+    asked_after: Option<usize>,
     asked_before: Option<usize>,
     retry: Retry,
 }
 
 impl ShelfPaging {
     const fn new() -> Self {
-        Self { epoch: 0, flight: None, asked_after: None, asked_before: None, retry: Retry::new() }
+        Self { epoch: 0, flight: None, want_after: None, asked_after: None, asked_before: None, retry: Retry::new() }
     }
 
     fn observe_landing(&mut self, epoch: u32) {
@@ -121,6 +122,7 @@ impl ShelfPaging {
     }
 
     fn rearm(&mut self) {
+        self.want_after = None;
         self.asked_after = None;
         self.asked_before = None;
         self.retry.reset();
@@ -128,6 +130,7 @@ impl ShelfPaging {
 
     fn clear_flight(&mut self) {
         self.flight = None;
+        self.want_after = None;
         self.asked_after = None;
         self.asked_before = None;
         self.retry.reset();
@@ -145,27 +148,30 @@ impl ShelfPaging {
         self.flight
     }
 
-    fn want_before(&mut self, offset: usize, active: bool) -> bool {
+    fn ask_edge(asked: &mut Option<usize>, flight: Option<PageEdge>, edge: PageEdge, key: usize, active: bool, retry: &mut Retry) -> bool {
         if !active {
-            self.asked_before = None;
+            *asked = None;
             return false;
         }
-        if self.asked_before == Some(offset) {
-            return self.flight == Some(PageEdge::Before) && self.retry.due();
+        if *asked == Some(key) {
+            return flight == Some(edge) && retry.due();
         }
-        self.asked_before = Some(offset);
-        self.retry.mark_fresh();
+        *asked = Some(key);
+        retry.mark_fresh();
         true
+    }
+
+    fn ask_before(&mut self, offset: usize, active: bool) -> bool {
+        Self::ask_edge(&mut self.asked_before, self.flight, PageEdge::Before, offset, active, &mut self.retry)
+    }
+
+    fn ask_after(&mut self, len: usize, active: bool) -> bool {
+        Self::ask_edge(&mut self.asked_after, self.flight, PageEdge::After, len, active, &mut self.retry)
     }
 
     fn want_after(&mut self, len: usize, end: usize, more: bool) -> Option<std::ops::Range<usize>> {
         let retry = self.flight == Some(PageEdge::After) && self.retry.due();
-        let was = self.asked_after;
-        let ask = super::want(&mut self.asked_after, len, end, more, retry);
-        if ask.is_some() && self.asked_after != was {
-            self.retry.mark_fresh();
-        }
-        ask
+        super::want(&mut self.want_after, len, end, more, retry)
     }
 
     fn mark_sent(&mut self, edge: PageEdge) {
@@ -602,38 +608,33 @@ impl Shelf {
         self.head = head;
     }
 
-    /// Request an earlier window while its leading edge remains active: once per window, and again
-    /// when the ask has stood unanswered for a rung of the [`Retry`] ladder (the store may have
-    /// refused it for a reason that has passed, or given the page up). Leaving the edge or landing
-    /// another offset admits a new request.
-    pub fn want_before(&mut self, offset: usize, active: bool) -> bool {
-        self.paging.want_before(offset, active)
-    }
-
     /// The page the owner should ask for this tick, if focus is near one edge of the row (or, with
     /// focus elsewhere, the row paints a pending cell in view, [`pending_in_view`](Self::pending_in_view)): one per
     /// window per edge, and the same one again each time it has stood unanswered for a rung of the
-    /// [`Retry`](super::Retry) ladder. `wanted` is whether this tick's [`on`](Self::on) returned a
-    /// [`CardEvent::Want`](super::CardEvent::Want) (the trailing edge's latch lives there), `offset`
-    /// is the window the source shows (`0` when it has nothing before it), and `active` is whether the
-    /// owner shows the row at all. The owner maps the edge to its own store command, and asks
-    /// [`reset_page_requests`](Self::reset_page_requests) when focus leaves the row.
+    /// [`Retry`](super::Retry) ladder. `_wanted` is retained for caller compatibility while the
+    /// leading and trailing edge latches both live in [`ShelfPaging`] so look-ahead `Want`
+    /// suppression cannot block a later edge ask. `offset` is the window the source shows (`0` when
+    /// it has nothing before it), and `active` is whether the owner shows the row at all. The owner
+    /// maps the edge to its own store command, and calls [`drop_page_flight`](Self::drop_page_flight)
+    /// when focus leaves the row (or [`reset_page_requests`](Self::reset_page_requests) to re-arm).
     pub fn page_ask<H: Host, S: CardSource<H>>(
         &mut self,
         cx: &Cx<'_, H>,
         src: &S,
-        wanted: bool,
+        _wanted: bool,
         offset: usize,
         active: bool,
     ) -> Option<PageEdge> {
         self.paging.observe_landing(src.page_epoch());
         let focus = self.engine_focus(cx, src);
         let before = self.near(PageEdge::Before, focus, src, offset);
-        let edge = if self.want_before(offset, active && before) {
+        let after = self.near(PageEdge::After, focus, src, offset);
+        let edge = if self.paging.ask_before(offset, active && before) {
             Some(PageEdge::Before)
+        } else if self.paging.ask_after(src.len(), active && after && !before) {
+            Some(PageEdge::After)
         } else {
-            let after = self.near(PageEdge::After, focus, src, offset);
-            (active && wanted && after && !before).then_some(PageEdge::After)
+            None
         };
         if let Some(edge) = edge {
             self.paging.mark_sent(edge);

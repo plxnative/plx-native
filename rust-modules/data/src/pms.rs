@@ -387,6 +387,9 @@ pub struct PmsState {
     fanout: crate::stores::fanout::Fanout,
     /// A Continue Watching move waiting for the servers whose lanes it had to read.
     deck_ask: Option<DeckAsk>,
+    /// Monotonic landing epoch for the merged Continue Watching row (`HubRow::epoch` for
+    /// `"home.continue"`), bumped whenever a deck move commits so `ShelfPaging` settles its flight.
+    deck_epoch: u32,
     /// The rows (catalog order, inclusive) the screen holds cards for; see [`HOLD_ROWS`].
     hold: (usize, usize),
     /// Moves whenever a quiet read stages an answer, so a held verdict is keyed on what it judged.
@@ -440,6 +443,7 @@ impl Default for PmsState {
             catalog_gen: 0,
             fanout: Default::default(),
             deck_ask: None,
+            deck_epoch: 0,
             hold: (0, HOLD_ROWS - 1),
             staged_gen: 0,
             publish_memo: None,
@@ -836,7 +840,7 @@ impl HubsSnapshot {
 /// Generation of `HubsStore`'s own published catalog (`state.catalog_gen`), excluding any borrowed
 /// `with_shelf` revisions composed on top by a host view. Store-addressed commands (`HubsCmd::Page`)
 /// carry this type so a composed view revision can never be mistaken for `state.catalog_gen`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CatalogGen(u32);
 
 impl CatalogGen {
@@ -849,7 +853,7 @@ impl CatalogGen {
 /// Row index within `HubsStore`'s own published catalog (`0..catalog_hub_count()`), excluding any
 /// borrowed `with_shelf` row spliced into `HubsView`. Store-addressed commands (`HubsCmd::Hold`,
 /// `HubsCmd::Publish`) carry this type so view-space row indices cannot be sent unmapped.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CatalogRow(usize);
 
 impl CatalogRow {
@@ -1633,6 +1637,7 @@ fn ask_deck(state: &mut PmsState, adapter: &PmsAdapter, before: bool, mut pages:
                     let mut build = merge_with_scope(&srcs, scope);
                     let live_tv_at = live_tv_slot(&srcs, scope, &build.1);
                     state.srcs = srcs;
+                    state.deck_epoch = state.deck_epoch.wrapping_add(1);
                     preserve_heroes(state, &mut build);
                     commit(state, build, live_tv_at);
                     return endpoints;
@@ -3637,7 +3642,10 @@ fn sync_roster_with_scope(state: &mut PmsState, scope: &BrowseScope) {
 /// MAIN THREAD, and callers release the [`SRCS`] guard first: the re-selection re-enters this
 /// module ([`index_of_rk`]) to walk the catalog just replaced.
 fn commit(state: &mut PmsState, build: HubBuild, live_tv_at: Option<usize>) -> c_int {
-    let (new_cat, new_hubs, new_pool) = build;
+    let (new_cat, mut new_hubs, new_pool) = build;
+    if let Some(deck) = new_hubs.iter_mut().find(|hub| hub.hub_id == DECK_ID) {
+        deck.epoch = state.deck_epoch;
+    }
     let n = new_cat.len();
     state.published = Some(Arc::new(HomeCatalog { items: new_cat, hubs: new_hubs, heroes: new_pool, live_tv_at }));
     state.catalog_gen = state.catalog_gen.wrapping_add(1);
@@ -4231,6 +4239,8 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
                 state.srcs = srcs;
                 endpoints.merge(ask_deck(state, adapter, ask.before, ask.pages + 1, scope, &mut *launch));
                 srcs = std::mem::take(&mut state.srcs);
+            } else {
+                state.deck_epoch = state.deck_epoch.wrapping_add(1);
             }
         }
         dirty = true;
@@ -4460,6 +4470,7 @@ fn reset_with_scope(state: &mut PmsState, adapter: &Arc<PmsAdapter>, scope: &Bro
     // a store that no longer waits for it.
     state.jobs.clear();
     state.deck_ask = None;
+    state.deck_epoch = 0;
     state.hold = (0, HOLD_ROWS - 1);
     state.publish_memo = None;
     forget_roster(state);

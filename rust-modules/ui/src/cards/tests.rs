@@ -1395,6 +1395,20 @@ fn page_cancel_is_silent_after_a_trailing_landing_ends_the_list() {
     assert!(!r.sect.has_page_request());
 }
 
+#[test]
+fn page_ask_fires_after_early_lookahead_want_was_rejected_before_reaching_edge() {
+    let mut r = settled::<Shelf>(11);
+    r.src.more = true;
+    // Focus card 0 (`end` already exceeds `len=11`, so `Want` fires, while focus is outside the
+    // trailing edge zone and pending cell sits past SCR_W): `page_ask` rejects and must not latch.
+    r.land_focus(100, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), None, "not at trailing edge yet");
+    assert!(!r.sect.has_page_request(), "rejected Want must not latch ShelfPaging");
+    // Step to card 5 (`5 + PAGE_EDGE_CARDS(6) >= 11`, scroll_x unchanged at 0.0): now at trailing edge.
+    r.land_focus(105, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After), "reaching trailing edge must emit PageEdge::After");
+}
+
 // ---- the loading edge: placeholders where the list goes on ------------------------------------
 
 /// How many skeleton cards the shelf paints that are not real cards: every card draws through the
