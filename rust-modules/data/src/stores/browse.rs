@@ -372,6 +372,14 @@ impl BrowseStore {
         snapshot.capture_from(&mut self.state, input.keys);
     }
 
+    pub fn export_server_catalog(
+        &self,
+        live_definitive: &[(ServerId, u32)],
+        existing: &[plx_plex::plex::session::CachedServerCatalog],
+    ) -> Option<Vec<plx_plex::plex::session::CachedServerCatalog>> {
+        self.state.export_server_catalog(live_definitive, existing)
+    }
+
     /// Project an already-seeded table without adopting the live roster. The caller supplies
     /// registry current independently of section selection; seed/command helpers resolve pins.
     #[cfg(any(test, feature = "test-support"))]

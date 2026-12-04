@@ -148,3 +148,235 @@ fn late_household_evidence_without_fact_generation_move_regrades_the_whole_pin_t
     assert!(!state.sections()[1].pinned, "whole-table default follows late household evidence");
     assert!(!state.sync_roster_owned(&supplied).changed);
 }
+
+// ---- Frame-0 CachedServerCatalog seeding, live reconciliation, and catalog export ------------
+
+fn settled_input<'a>(
+    keys: &'a ClientKeys,
+    session: &'a plx_plex::plex::session::Session,
+    profile_key: &'a str,
+) -> BrowseRosterInput<'a> {
+    BrowseRosterInput {
+        tenure: 0,
+        keys,
+        session,
+        visible_generation: 0,
+        settled: true,
+        profile_key,
+        live_tv_channels: 0,
+        live_tv_source: None,
+    }
+}
+
+fn keys_with_machine(machine_id: &str) -> ClientKeys {
+    use plx_plex::plex::{ClientFacts, ClientKey};
+    ClientKeys::captured(
+        ServerId::from_raw(61),
+        1,
+        1,
+        [(
+            ServerId::from_raw(61),
+            Some(ClientKey { instance: 1, token: 1, grant: 1 }),
+            ClientFacts {
+                machine_id: machine_id.to_owned(),
+                described: None,
+                source: None,
+                stream_allowed: true,
+            },
+        )],
+    )
+}
+
+#[test]
+fn sync_roster_seeds_sections_from_cached_server_catalog_on_frame_zero_and_still_queries_pms() {
+    use plx_plex::plex::session::prefs::put_own_server_catalog;
+    use plx_plex::plex::session::{CachedSection, CachedServerCatalog, Session};
+
+    let mut session = Session { client_id: "cid".into(), account_token: "acct".into(), ..Default::default() };
+    let stamp = plx_plex::plex::session::account_stamp(&session);
+    assert!(put_own_server_catalog(
+        &mut session.prefs.profile_prefs,
+        "",
+        &stamp,
+        vec![CachedServerCatalog {
+            machine_id: "m1".into(),
+            sections: vec![
+                CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+                CachedSection { key: 2, title: "TV Shows".into(), kind: "show".into() },
+            ],
+            live_tv_channels: Some(12),
+        }],
+    ));
+    let keys = keys_with_machine("m1");
+    let mut store = BrowseStore::default();
+    let mut snapshot = view::DirectorySnapshot::default();
+    let inp = settled_input(&keys, &session, "");
+
+    store.capture_directory(&mut snapshot, &inp);
+    let view = snapshot.view();
+    assert_eq!(view.section_count(), 2, "Frame 0 seeds both cached sections");
+    assert!(view.preferred(SecKind::Movie).is_some());
+    assert!(view.preferred(SecKind::Show).is_some());
+
+    let mut state = BrowseState::default();
+    let sync = state.sync_roster_owned(&inp);
+    assert!(sync.changed);
+    assert!(!state.sources()[0].sections_done, "Rule Zero: seed never marks sections_done");
+
+    let adapter = Arc::new(BrowseAdapter::default());
+    assert!(state.discovery_needs_pump(&adapter, &inp));
+    let mut jobs = Vec::new();
+    state.controlled_discover_owned(&adapter, &keys, &mut jobs);
+    assert!(!jobs.is_empty(), "Rule Zero: live sections discovery still emits a job");
+}
+
+#[test]
+fn live_sections_matching_seed_do_not_bump_sections_gen_and_transient_failure_keeps_seed() {
+    use plx_plex::plex::session::prefs::put_own_server_catalog;
+    use plx_plex::plex::session::{CachedSection, CachedServerCatalog, Session};
+
+    let mut session = Session { client_id: "cid".into(), account_token: "acct".into(), ..Default::default() };
+    let stamp = plx_plex::plex::session::account_stamp(&session);
+    put_own_server_catalog(
+        &mut session.prefs.profile_prefs,
+        "",
+        &stamp,
+        vec![CachedServerCatalog {
+            machine_id: "m1".into(),
+            sections: vec![
+                CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+                CachedSection { key: 2, title: "TV Shows".into(), kind: "show".into() },
+            ],
+            live_tv_channels: None,
+        }],
+    );
+    let keys = keys_with_machine("m1");
+    let mut state = BrowseState::default();
+    state.sync_roster_owned(&settled_input(&keys, &session, ""));
+    let sec_gen_after_seed = state.sections_gen();
+    let tabs_gen_after_seed = state.tabs_gen();
+
+    // Transient failure (None) preserves seeded sections and leaves sections_done = false.
+    state.reconcile_sections_for_test(0, None, &session, "");
+    assert_eq!(state.sections().len(), 2);
+    assert_eq!(state.sections_gen(), sec_gen_after_seed);
+
+    // Matching live landing leaves sections_gen and tabs_gen unmoved.
+    state.reconcile_sections_for_test(
+        0,
+        Some(vec![(1, "Movies".into(), SecKind::Movie), (2, "TV Shows".into(), SecKind::Show)]),
+        &session,
+        "",
+    );
+    assert_eq!(state.sections().len(), 2);
+    assert_eq!(state.sections_gen(), sec_gen_after_seed, "matching live landing emits zero section/tab churn");
+    assert_eq!(state.tabs_gen(), tabs_gen_after_seed);
+}
+
+#[test]
+fn live_sections_reconcile_renames_additions_and_stale_deletions_cleanly() {
+    use plx_plex::plex::session::prefs::put_own_server_catalog;
+    use plx_plex::plex::session::{CachedSection, CachedServerCatalog, Session};
+
+    let mut session = Session { client_id: "cid".into(), account_token: "acct".into(), ..Default::default() };
+    let stamp = plx_plex::plex::session::account_stamp(&session);
+    put_own_server_catalog(
+        &mut session.prefs.profile_prefs,
+        "",
+        &stamp,
+        vec![CachedServerCatalog {
+            machine_id: "m1".into(),
+            sections: vec![
+                CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+                CachedSection { key: 2, title: "OldShows".into(), kind: "show".into() },
+                CachedSection { key: 3, title: "Stale".into(), kind: "movie".into() },
+            ],
+            live_tv_channels: None,
+        }],
+    );
+    let keys = keys_with_machine("m1");
+    let mut state = BrowseState::default();
+    state.sync_roster_owned(&settled_input(&keys, &session, ""));
+    state.set_cur(1); // OldShows (will be deleted); left will contain index 0 (key 1).
+    let gen_before = state.sections_gen();
+
+    state.reconcile_sections_for_test(
+        0,
+        Some(vec![(1, "Films".into(), SecKind::Movie), (4, "Anime".into(), SecKind::Show)]),
+        &session,
+        "",
+    );
+    assert_eq!(state.sections().len(), 2);
+    assert_eq!(state.states().len(), 2);
+    assert_eq!(state.sections()[0].key, 1);
+    assert_eq!(state.sections()[0].title, "Films");
+    assert_eq!(state.sections()[1].key, 4);
+    assert_eq!(state.sections()[1].title, "Anime");
+    assert!(state.cur() < state.sections().len());
+    assert!(state.sections_gen() != gen_before);
+}
+
+#[test]
+fn export_server_catalog_merges_settled_halves_prunes_removed_servers_and_deduplicates() {
+    use plx_plex::plex::session::{CachedSection, CachedServerCatalog, Session};
+    use plx_plex::plex::{ClientFacts, ClientKey};
+
+    let s0 = ServerId::from_raw(61);
+    let s1 = ServerId::from_raw(62);
+    let make_keys = |with_s1: bool| {
+        let mut entries = vec![(
+            s0,
+            Some(ClientKey { instance: 1, token: 1, grant: 1 }),
+            ClientFacts { machine_id: "m-alpha".into(), described: None, source: None, stream_allowed: true },
+        )];
+        if with_s1 {
+            entries.push((
+                s1,
+                Some(ClientKey { instance: 2, token: 1, grant: 1 }),
+                ClientFacts { machine_id: "m-zeta".into(), described: None, source: None, stream_allowed: true },
+            ));
+        }
+        ClientKeys::captured(s0, 1, 1, entries)
+    };
+
+    let session = Session { client_id: "cid".into(), account_token: "acct".into(), ..Default::default() };
+    let existing = vec![
+        CachedServerCatalog {
+            machine_id: "m-alpha".into(),
+            sections: vec![CachedSection { key: 1, title: "Cached Movies".into(), kind: "movie".into() }],
+            live_tv_channels: Some(12),
+        },
+        CachedServerCatalog {
+            machine_id: "m-removed".into(),
+            sections: vec![CachedSection { key: 9, title: "Gone".into(), kind: "show".into() }],
+            live_tv_channels: None,
+        },
+    ];
+
+    let mut state = BrowseState::default();
+    let keys_two = make_keys(true);
+    state.sync_roster_owned(&settled_input(&keys_two, &session, ""));
+
+    // Before sections_done: preserves cached sections + removed server, updates landed Live TV count only.
+    assert_eq!(state.export_server_catalog(&[], &existing), None, "nothing changed yet");
+    let after_live = state.export_server_catalog(&[(s0, 15)], &existing).expect("updated channel count");
+    assert_eq!(after_live.len(), 2, "unsettled sections_done must not prune m-removed yet");
+    assert_eq!(after_live[0].sections[0].title, "Cached Movies");
+    assert_eq!(after_live[0].live_tv_channels, Some(15));
+
+    // Mark s0 sections_done with live sections -> replaces s0's sections while keeping live_tv_channels from existing,
+    // and prunes m-removed since all active sources have machine_id and at least one has sections_done!
+    state.reconcile_sections_for_test(0, Some(vec![(1, "Movies".into(), SecKind::Movie)]), &session, "");
+    let settled = state.export_server_catalog(&[(s0, 15)], &after_live).expect("sections landed and removed server pruned");
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].machine_id, "m-alpha");
+    assert_eq!(settled[0].sections[0].title, "Movies");
+    assert_eq!(settled[0].live_tv_channels, Some(15));
+    assert_eq!(state.export_server_catalog(&[(s0, 15)], &settled), None, "equal export deduplicates to None");
+
+    // Also verify BrowseStore forwarding.
+    let mut store = BrowseStore::default();
+    let mut snap = view::DirectorySnapshot::default();
+    store.capture_directory(&mut snap, &settled_input(&keys_two, &session, ""));
+    assert_eq!(store.export_server_catalog(&[(s0, 15)], &existing), Some(after_live));
+}
