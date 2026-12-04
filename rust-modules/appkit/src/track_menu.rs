@@ -1457,14 +1457,14 @@ impl TrackMenuState {
             self.sub_sig.as_ref().is_some_and(|built| built.page_availability() != sig.page_availability());
         if availability_moved || !self.pages_hold() {
             // The page was opened on a root that no longer holds (the renderer changed under
-            // Size/Position, a burn landed or left, the language it lists left the offered list):
+            // the Style row's note, a burn landed or left, the language it lists left the offered list):
             // pop to the root with no slide, restoring the opener and scroll the stack saved at its first push (a
             // refresh that can build no page above the root, [`Event::Refresh`])
             self.step_full(ps, meta, Event::Refresh { keep: None }, RootCtx { drop_pages: true, ..RootCtx::default() });
         } else {
             // The page still holds: remember what the root is now built from (the pop back
-            // rebuilds it) and refresh this page in place, focus kept by id. The media fact the Color
-            // rungs are dimmed by (an ASS header arriving after the page opened) moves without
+            // rebuilds it) and refresh this page in place, focus kept by id. The media fact the Style
+            // row's note follows (an ASS header arriving after the page opened) moves without
             // changing the page's availability, so it is taken here.
             self.takes_colour = sig.takes_colour;
             self.sub_sig = Some(sig);

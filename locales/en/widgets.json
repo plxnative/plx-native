@@ -788,7 +788,7 @@
   },
   "widgets.tracks.tone_yellow": {
     "value": "Yellow",
-    "description": "Subtitle color option (Settings picker and the Color section of the player's Subtitles menu): bright yellow text, chosen for readability. Sits beside White and the grays."
+    "description": "Subtitle color option (the Color tab of the Subtitle style page): bright yellow text, chosen for readability. Sits beside White and the grays."
   },
   "widgets.tracks.tone_silver": {
     "value": "Silver",

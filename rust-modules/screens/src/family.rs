@@ -124,9 +124,10 @@ impl SettingsPage {
     /// (`Header`/`BandPart`) or the list (`TablePart`, `DocumentPart`) of a `TableScreen` /
     /// `DocumentScreen`, or is painted through `DrawFrame::narrative_painter` / `list_painter`
     /// itself, because a page that paints anything else with `f.painter` would not travel with the
-    /// push. Every Settings page does except two: the Player HUD's full-screen preview
-    /// ([`SettingsPage::HudPreview`]) is no two-column page (its scene fills the screen and its own
-    /// controls are drawn over it), and the first-run consent stage is not a Settings page at all
+    /// push. Every Settings page does except three: the Player HUD's full-screen preview
+    /// ([`SettingsPage::HudPreview`]) and the Subtitle style page ([`SettingsPage::SubtitleStyle`]) are
+    /// no two-column pages (their scene fills the screen and their own controls are drawn over it), and
+    /// the first-run consent stage is not a Settings page at all
     /// (its own family never pushes a [`PushFrame`](plx_ui::route_screen::PushFrame)).
     pub fn holds_narrative(self) -> bool {
         // exhaustive on purpose: a new page must choose
@@ -161,7 +162,8 @@ impl SettingsPage {
     /// `under-posters-movie` / `-show` details picker), the stack an interactive visit
     /// builds. `RouteSurface::new` issues one request per page and the inner stack keeps only the newest request, so
     /// what stands is the LAST page alone and BACK from it dismisses the surface instead of popping to its parent
-    /// (seen for the Player HUD page and two pickers). Every other page is booted as the surface's root.
+    /// (seen for the Player HUD page and two pickers). The Subtitle style page stands alone the same way, which the
+    /// player's Style relies on: its save or BACK returns to the player. Every other page is booted as the surface's root.
     pub fn boot_trail(self) -> Vec<SettingsPage> {
         match self {
             SettingsPage::Picker(kind) if kind.parent() == SettingsPage::Root => vec![SettingsPage::Root, self],

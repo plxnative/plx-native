@@ -40,6 +40,8 @@
 //!
 //! The explicit `ServerId::UNSET` namespace is credential-free public content, not a Plex slot. Its HTTPS PNG filename
 //! names its SHA-256, checked on every disk hit and network response; it uses the same workers and cache without PMS IO.
+//! Its other keys, `/plx/bundled/<file>.jpg|png` (`tex::BUNDLED_PREFIX`), are pictures shipped in the package and read
+//! from the install directory (`bundled_file`, `load_bundled`): never downloaded, so no digest; the package is their integrity.
 //!
 //! The server is a FIELD on the slot, not a prefix on the key, deliberately: a `u16` compare is
 //! the cheaper half of the per-frame identity scan, so it goes first, and the key stays exactly

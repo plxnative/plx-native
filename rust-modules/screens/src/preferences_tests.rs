@@ -251,7 +251,7 @@ fn the_field_list_rereads_a_local_value_a_picker_committed() {
 }
 
 /// Every field belongs to exactly the page whose list shows it: the Audio & subtitles page lists
-/// its four account fields and the two Look rows (this app's own) and nothing else, the Video &
+/// its four account fields and the one Look row (Subtitle style, this app's own) and nothing else, the Video &
 /// playback page the rest of the local ones, so a picker's
 /// `kind()` (its crumb, its copy, whether it loads the Plex account) can never disagree with the
 /// list that opened it.

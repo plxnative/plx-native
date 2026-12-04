@@ -899,9 +899,9 @@ impl Engine {
         })
     }
 
-    /// The viewer changed the text size or position: `source` is the synthesized track for the new
-    /// picks, of the same fonts. Swap the track in place on the held renderer (every opened face
-    /// stays), put the held events back, and set the line spacing the new size needs.
+    /// The viewer changed the text size, position or font: `source` is the synthesized track for the
+    /// new picks. Hand the renderer a newly picked face, swap the track in place on it (every opened
+    /// face stays), put the held events back, and set the line spacing the new size needs.
     fn restyle(&mut self, source: &Source, now_ms: i64) -> Result<(), Fault> {
         let Some(native) = self.native.as_mut() else {
             return self.open(source, now_ms);

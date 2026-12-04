@@ -354,7 +354,7 @@ fn assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
 /// its ladder, so a first-row seat is a red row:
 /// Video & playback (Quality, Direct play, Dolby Vision, Playback engine, HDR overlay, Next episode, Continue Watching,
 /// Skip interval, Instant D-pad seeking), Audio & subtitles (Audio language, Subtitle mode, Subtitle language,
-/// Forced subtitles, and the Look rows Subtitle size and position), the Settings root (Language). The Interface
+/// Forced subtitles; the Look group's one row, Subtitle style, opens a full-screen page, not a picker), the Settings root (Language). The Interface
 /// resolution picker is not in the table: its row exists only where the platform offers it.
 #[test]
 fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {

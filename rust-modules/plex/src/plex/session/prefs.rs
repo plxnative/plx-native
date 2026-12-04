@@ -613,7 +613,7 @@ setting!(SubtitleFontPref: SubtitleFont = subtitle_font, "subtitle_font", Profil
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(HdrOverlayBrightnessPref: HdrOverlayBrightness = hdr_overlay_brightness, "hdr_overlay_brightness",
     Profile fallback LegacyInstallKey, account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
-// The tone is the player panel's Color section AND Settings > Audio & subtitles' Subtitle colour row.
+// The tone is set on the Subtitle style page (Settings > Audio & subtitles), with position, size and font.
 setting!(SubtitleTonePref: SubtitleTone = subtitle_tone, "subtitle_tone", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 // Enhancements have no Settings row: the player panel is their only writer.

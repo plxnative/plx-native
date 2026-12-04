@@ -18,8 +18,8 @@ white) are left alone, and the grays never rewrite a header (they stay a draw-ti
 change restyles the live track once, in place (`ass::restyles`). Cost, known: signs and typesetting
 drawn in white take the colour too. Picture subtitles (PGS, VobSub) are never recoloured. Whether the pick reaches the active track is one fact,
 `player::subtitle_takes_colour` (an ASS/SSA track: its header has a white-primary style, judged on the file's
-own bytes; delivered to the session's readout once a tick by `player::deliver_subtitle_ink`), which the
-Subtitles menu's Color page reads to dim the colours that would do nothing.
+own bytes; delivered to the session's readout once a tick by `player::deliver_subtitle_ink`), which picks the
+note under the Subtitles menu's Style row; the Subtitle style page has no track to judge, so it offers every colour.
 
 Embedded TEXT tracks (SubRip, WebVTT, mov_text, SAMI and the other text codecs) render through the same
 libass worker. They have no header in the file, so `player::ass_source` synthesizes one
@@ -77,7 +77,11 @@ engine adds when a renderer is created (`ass/fonts.rs`): `appfont.ttf` and `appf
 order. Each Noto face answers to "PlxSubs" and "Inter" too, carries nothing Inter Bold covers, and
 has Inter Bold's win-metric proportions, so authored ASS naming an unknown family falls to a face
 that has the script instead of the CJK default's missing-glyph boxes. Add order is load-bearing
-(Inter first). The files are read at each create and not kept. `tools/cut-noto-subs.py` cuts them
+(Inter first). The files are read at each create and not kept. The viewer's typeface pick (the Font tab of
+Settings > Audio & subtitles > Subtitle style) is the one addition: its face (`pkg/subfont-*.ttf`, or the set's own
+LG Display from `/usr/share/fonts`, about 13 MB) is read once per process and lent to libass by reference
+(`fonts::choice`, `plx_ass_add_font_borrowed`), and the synthesized style names its family at the em that gives
+Inter Bold's cap height (`text_style::FontFace`). `tools/cut-noto-subs.py` cuts them
 and accounts for EVERY language of the picker (a face, the CJK default,
 Inter, or uncovered with its reason), which a test checks against the shipped cmaps. Three scripts
 are uncovered because Noto Sans ships them in Regular only: Yi (`ii`), Avestan (`ae`) and
