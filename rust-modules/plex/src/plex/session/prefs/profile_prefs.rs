@@ -47,8 +47,58 @@ use crate::plex::session::{
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
 
+/// **One library row remembered per server for Frame-0 structure seeding**, a capability hint (never an authority
+/// over what the server currently holds — background discovery still re-reads and reconciles).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CachedSection {
+    pub key: i64,
+    pub title: String,
+    /// Wire kind (`"movie"` or `"show"`), matching `SecKind::wire()`.
+    pub kind: String,
+}
+
+/// **One server's last definitively observed library + Live TV presence for a profile**, kept inside [`ProfilePrefs`]
+/// so Frame 0 after startup or profile switch starts with the right navigation tabs and Settings rows instead of popping
+/// them in later. Every field is a seed only and is revalidated by live discovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CachedServerCatalog {
+    pub machine_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<CachedSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_tv_channels: Option<u32>,
+}
+
+fn de_soft_server_catalog<'de, D>(d: D) -> Result<Vec<CachedServerCatalog>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    let serde_json::Value::Array(items) = value else {
+        return Ok(Vec::new());
+    };
+    let mut seen_machines = HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let Ok(mut entry) = serde_json::from_value::<CachedServerCatalog>(item) else {
+            continue;
+        };
+        if entry.machine_id.is_empty() || !seen_machines.insert(entry.machine_id.clone()) {
+            continue;
+        }
+        let mut seen_keys = HashSet::new();
+        entry.sections.retain(|s| {
+            !s.title.is_empty() && (s.kind == "movie" || s.kind == "show") && seen_keys.insert(s.key)
+        });
+        out.push(entry);
+    }
+    Ok(out)
+}
 /// One profile's own setting values; `None` is "this profile has no value of its own".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -105,6 +155,10 @@ pub struct ProfilePrefs {
     /// only a definitive answer rewrites it ([`put_own_grants`]). `None` is "never answered".
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub marker_grants: Option<crate::plex::account::MarkerAccess>,
+    /// **What servers, sections, and Live TV presence this profile last saw** (seed only; live discovery re-reads and
+    /// reconciles). Empty when nothing has landed yet so older sessions round-trip unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_soft_server_catalog")]
+    pub server_catalog: Vec<CachedServerCatalog>,
 }
 
 impl ProfilePrefs {
@@ -264,6 +318,35 @@ pub fn stored_marker_grants(session: &Session, seat: &Seat) -> Option<crate::ple
     own_for(session, seat).and_then(|p| p.marker_grants)
 }
 
+/// [`put_own`] for the cached server catalog: the same refusals (an empty stamp, an identical catalog) and
+/// the same pruning.
+pub fn put_own_server_catalog(
+    records: &mut Vec<ProfilePrefsRecord>,
+    user: &str,
+    stamp: &str,
+    catalog: Vec<CachedServerCatalog>,
+) -> bool {
+    if stamp.is_empty()
+        || own_prefs(records, user, stamp).map_or(&[][..], |p| p.server_catalog.as_slice())
+            == catalog.as_slice()
+    {
+        return false;
+    }
+    records.prune_foreign(stamp);
+    let at = records.position_of(user, stamp).unwrap_or_else(|| {
+        records.push(ProfilePrefsRecord { user: user.to_string(), account: stamp.to_string(), ..Default::default() });
+        records.len() - 1
+    });
+    records[at].prefs.server_catalog = catalog;
+    records.prune_empty();
+    true
+}
+
+/// The last cached server catalog for `seat`, or `&[]` while empty or [`Seat::Unseated`].
+pub fn stored_server_catalog<'a>(session: &'a Session, seat: &Seat) -> &'a [CachedServerCatalog] {
+    own_for(session, seat).map_or(&[], |p| p.server_catalog.as_slice())
+}
+
 /// The values `user` picked under the stamp `stamp`, if the stamp is one that can be read at all
 /// (an empty stamp matches nothing) and a record carries it.
 pub fn own_prefs<'a>(records: &'a [ProfilePrefsRecord], user: &str, stamp: &str) -> Option<&'a ProfilePrefs> {
@@ -311,6 +394,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
+        server_catalog,
     } = src;
     macro_rules! keep {
         ($($field:ident),* $(,)?) => {$(
@@ -323,6 +407,9 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants,
     );
+    if dest.server_catalog.is_empty() && !server_catalog.is_empty() {
+        dest.server_catalog = server_catalog.clone();
+    }
 }
 
 /// **Make the record list hold `S = v` for (`user`, `stamp`)**, and say whether it changed. An empty
@@ -417,6 +504,13 @@ pub fn persist_profile_hud(w: &ProfileWrite, id: &str) -> bool {
 pub fn persist_profile_grants(w: &ProfileWrite, grants: crate::plex::account::MarkerAccess) -> bool {
     let user = w.user.clone();
     persist_profile_with(w, move |records, stamp| put_own_grants(records, &user, stamp, grants))
+}
+
+/// [`persist_profile_pref`] for the cached server catalog: the one durable write of the settled catalog, under the same
+/// guards (seat, tenure, credentials, an empty stamp).
+pub fn persist_profile_server_catalog(w: &ProfileWrite, catalog: Vec<CachedServerCatalog>) -> bool {
+    let user = w.user.clone();
+    persist_profile_with(w, move |records, stamp| put_own_server_catalog(records, &user, stamp, catalog))
 }
 
 /// The read-modify-write both doors share: `put` edits the record list and says whether it changed.
