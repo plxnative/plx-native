@@ -536,15 +536,58 @@ pub mod advances {
 
         /// `s` at pixel size `size`, one whole-pixel advance per character (see the item doc).
         pub fn width(&self, s: &str, size: i32) -> f32 {
-            s.chars()
-                .map(|ch| {
-                    let g = self.glyph.get(&(ch as u32)).copied().unwrap_or(0) as usize;
-                    // Glyphs past `numberOfHMetrics` share the last advance (the `hmtx` rule).
-                    let units = self.advance.get(g).or(self.advance.last()).copied().unwrap_or(0);
-                    (units as f32 * size as f32 / self.upem).round()
-                })
-                .sum()
+            let notdef = self.notdef();
+            s.chars().map(|ch| self.px(self.units(ch).unwrap_or(notdef), size)).sum()
         }
+
+        /// The `.notdef` advance, what the face draws for a character it lacks.
+        fn notdef(&self) -> u32 {
+            self.advance.first().copied().unwrap_or(0)
+        }
+
+        /// The advance units of `ch`, or `None` when this face has no glyph for it. Glyphs past
+        /// `numberOfHMetrics` share the last advance (the `hmtx` rule).
+        fn units(&self, ch: char) -> Option<u32> {
+            let g = self.glyph.get(&(ch as u32)).copied()? as usize;
+            self.advance.get(g).or(self.advance.last()).copied()
+        }
+
+        /// One whole-pixel advance, the way SDL2_ttf 2.0.x caches it on the television.
+        fn px(&self, units: u32, size: i32) -> f32 {
+            (units as f32 * size as f32 / self.upem).round()
+        }
+    }
+
+    /// The regular and bold text faces, plus the CJK fallback the renderer reaches when the base
+    /// face has no glyph: a Han character is a full-width glyph from `appfont-cjk.ttf`, not the
+    /// `.notdef` advance of Inter. The two are separate files, so a measurement that reads only
+    /// the base face prices Chinese at roughly half its real width.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shipped_width(s: &str, size: i32, bold: bool) -> f32 {
+        let base = shipped(bold);
+        let cjk = shipped_cjk();
+        s.chars()
+            .map(|ch| match base.units(ch) {
+                Some(units) => base.px(units, size),
+                None => cjk
+                    .units(ch)
+                    .map(|units| cjk.px(units, size))
+                    .unwrap_or_else(|| base.px(base.notdef(), size)),
+            })
+            .sum()
+    }
+
+    /// The CJK fallback face (`appfont-cjk.ttf`), parsed once for the test binary.
+    #[cfg(any(test, feature = "test-support"))]
+    fn shipped_cjk() -> &'static Face {
+        use std::sync::OnceLock;
+        static CJK: OnceLock<Face> = OnceLock::new();
+        CJK.get_or_init(|| {
+            let p = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg"))
+                .join("appfont-cjk.ttf");
+            let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            Face::parse(&bytes).unwrap_or_else(|| panic!("{}: unreadable metrics tables", p.display()))
+        })
     }
 
     /// **The price model: the regular and the bold face, whole-pixel advances, a line `LINE_HEIGHT` x size.**
@@ -615,6 +658,17 @@ mod tests {
 
     fn count(c: &Coverage, lo: u32, hi: u32) -> u32 {
         (lo..=hi).filter(|&cp| c.contains(cp)).count() as u32
+    }
+
+    /// The host measure must price Han with the same face the renderer draws it from. Inter has no
+    /// glyph for it, so a base-face-only width would be the `.notdef` advance, about half a
+    /// full-width character, and every "does this translation fit?" test would pass too easily.
+    #[test]
+    fn shipped_width_reaches_the_cjk_fallback() {
+        let han = advances::shipped_width("流浪地球", 40, false);
+        let four_latin = advances::shipped_width("abcd", 40, false);
+        assert!(han > four_latin, "Han {han} should be wider than four narrow Latin letters {four_latin}");
+        assert!(han >= 4.0 * 36.0, "a Han character is a full-width 40px glyph at size 40: {han}");
     }
 
     // --- the declared set ------------------------------------------------------------------------
