@@ -1754,12 +1754,12 @@ after a gap re-asks the server's titles whole. The tile flips when the answer la
 *Live-update gaps*). The same create or delete also moves that server's lists: one quiet Home refetch
 and one section-shelf invalidate (coalesced like a `stopped`'s), and one `BrowseCmd::ListingsChanged` for its
 library listings. **None of these four (the re-match, the refetch, the invalidate and the re-list) is made
-when the entry arrives.** A scan delivers about one finished entry a second for minutes, and over a remote
+when a feed entry arrives.** A scan delivers about one finished entry a second for minutes, and over a remote
 link one row read takes seconds, so re-reading on each entry kept every read the viewer scrolled to stuck in
 a queue (#1458). A server's entries wait for ITS feed to go quiet: the four are made once, when no library
 entry for that server has arrived for 10 s (`LIBRARY_QUIET_FRAMES`) or when 60 s
 (`LIBRARY_LONGEST_WAIT_FRAMES`) have passed since the oldest entry not yet spent, so a feed that never goes
-quiet still refreshes about once a minute; the next entry starts a new wait. The wait is counted in pumped frames and holds only library entries: a `stopped` session's
+quiet still refreshes about once a minute; the next entry starts a new wait. A delete the viewer made and the server confirmed (`NotifyOut::confirmed`) is not waited on: it ends its server's wait in the pump that carries it. The wait is counted in pumped frames and holds only library entries: a `stopped` session's
 refetch and invalidate, a feed gap's sweep and the read-backs above are not waited on, and the spacings
 downstream (5 s per quiet refetch, per section shelf and per re-match) still apply.
 PMS sends the same `finished` frame for a refreshed item as for a new one, so the open grid
@@ -2071,8 +2071,11 @@ five-minute success lifetime and 45-second failure cooldown, but only to SCHEDUL
 `AccessState::view` publishes as the independent intro/credits frame inputs is the last SETTLED
 answer for the seat. A stale answer, a re-read in flight and a failed re-read all keep those settled
 grants, so a Settings row or an automatic offer never drops out and returns while the viewer sits on
-it; only a landed successful answer replaces them, and another seat clears them. A seat with no
-answer yet has no grants. It never logs a response body or credentials.
+it; only a landed successful answer replaces them, and another seat switches to its own state. A
+returning seat with no live answer yet starts from any grants persisted in
+`ProfilePrefs::marker_grants` (`stored_marker_grants`, seeded at seat alignment while
+`needs_refresh` remains true so seating still queries plex.tv); only a seat with neither a live
+answer nor a stored record starts without grants. It never logs a response body or credentials.
 
 An implicit owner (no Home profile selected) keeps its original blank profile key. Marker access
 uses the unique admin roster identity only when the captured credential is the same account token,
