@@ -929,15 +929,15 @@ fn home_focused_hub_maps_past_reordered_live_tv_shelf_and_view_exposes_unshifted
 
     app.runtime.bridge(&mut app.bridge).with_home(&app.pages, |_, cx, _| {
         let hubs = <AppHost as plx_screens::registry::HomeLike>::hubs(cx);
-        assert_ne!(hubs.generation, hubs.catalog_generation(), "premise: Live TV revision shifts HubsView::generation");
-        assert_eq!(hubs.catalog_generation(), cx.views.hubs.generation);
+        assert_ne!(hubs.view_key(), cx.views.hubs.view_key(), "premise: Live TV revision updates HubsView::view_key");
+        assert_eq!(hubs.catalog_generation(), cx.views.hubs.catalog_generation());
     }).unwrap();
 
     for (row, expected) in [(0, None), (1, Some(0)), (2, Some(1))] {
         assert!(app.runtime.bridge(&mut app.bridge).home_command(HomeCmd::FocusGrid { row, col: 0 }));
         settle(&mut app, &mut now);
         assert_eq!(
-            app.runtime.bridge(&mut app.bridge).home_focused_hub(&app.pages),
+            app.runtime.bridge(&mut app.bridge).home_focused_hub(&app.pages).map(plx_data::pms::CatalogRow::index),
             expected,
             "view row {row} must map to catalog hub {expected:?}",
         );

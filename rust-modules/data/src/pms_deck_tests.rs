@@ -148,12 +148,12 @@ fn a_deck_ask_computed_from_a_window_the_deck_has_since_moved_is_refused() {
     let b = Listing::new(1, (0..60).map(|i| 8990 - i * 20));
     let listings = [&a, &b];
     let mut owner = deck_owner(&listings);
-    let cmd = |seen: u32| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: DECK_ID.into(), key: String::new(),
+    let cmd = |seen: crate::pms::CatalogGen| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: DECK_ID.into(), key: String::new(),
         before: false, seen });
-    let seen = hubs_snapshot(&owner.state).view().generation;
+    let seen = hubs_snapshot(&owner.state).view().catalog_generation();
     move_deck(&mut owner, &listings, false, None);
     let moved = rks(&owner.state, 0);
-    let now = hubs_snapshot(&owner.state).view().generation;
+    let now = hubs_snapshot(&owner.state).view().catalog_generation();
     assert_ne!(seen, now, "the landing published a new window");
     let mut launched = 0;
     let _ = controlled_work(&mut owner.state, &owner.adapter, cmd(seen), 0.0, &mut |_| { launched += 1; true });

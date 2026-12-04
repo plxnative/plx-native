@@ -825,12 +825,48 @@ impl HubsSnapshot {
     pub fn view(&self) -> HubsView<'_> {
         HubsView {
             data: &self.data,
-            generation: self.generation,
-            catalog_generation: self.generation,
+            catalog_gen: CatalogGen::new(self.generation),
+            extra_revision: None,
             state: self.state,
             extra: None,
         }
     }
+}
+
+/// Generation of `HubsStore`'s own published catalog (`state.catalog_gen`), excluding any borrowed
+/// `with_shelf` revisions composed on top by a host view. Store-addressed commands (`HubsCmd::Page`)
+/// carry this type so a composed view revision can never be mistaken for `state.catalog_gen`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CatalogGen(u32);
+
+impl CatalogGen {
+    pub const fn raw(self) -> u32 { self.0 }
+    pub(crate) const fn new(raw: u32) -> Self { Self(raw) }
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn from_raw_for_test(raw: u32) -> Self { Self(raw) }
+}
+
+/// Row index within `HubsStore`'s own published catalog (`0..catalog_hub_count()`), excluding any
+/// borrowed `with_shelf` row spliced into `HubsView`. Store-addressed commands (`HubsCmd::Hold`,
+/// `HubsCmd::Publish`) carry this type so view-space row indices cannot be sent unmapped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CatalogRow(usize);
+
+impl CatalogRow {
+    pub const fn index(self) -> usize { self.0 }
+    pub(crate) const fn new(index: usize) -> Self { Self(index) }
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn from_index_for_test(index: usize) -> Self { Self(index) }
+}
+
+/// Full identity of what a `HubsView` projects on screen: the underlying store's [`CatalogGen`] plus
+/// the optional borrowed `with_shelf` revision (`Some(rev)` whenever `with_shelf` was composed, even
+/// when its `items` slice is empty). Using a product key instead of adding revisions together avoids
+/// wrap/toggle aliasing when one store advances while the other turns off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HubsViewKey {
+    pub catalog: CatalogGen,
+    pub extra: Option<u32>,
 }
 
 /// Frame-borrowed Home data. Every reference is tied to the retained publication, not a static
@@ -838,8 +874,8 @@ impl HubsSnapshot {
 #[derive(Clone, Copy)]
 pub struct HubsView<'a> {
     data: &'a Arc<HomeCatalog>,
-    pub generation: u32,
-    catalog_generation: u32,
+    catalog_gen: CatalogGen,
+    extra_revision: Option<u32>,
     pub state: HubState,
     extra: Option<ExtraShelf<'a>>,
 }
@@ -895,7 +931,7 @@ pub struct HeroRef<'a> {
 impl<'a> HubsView<'a> {
     /// Borrow an independently owned shelf without changing the retained catalog or hero pool.
     pub fn with_shelf(mut self, id: &'a str, title: &'a str, items: &'a [Arc<PmsMovie>], revision: u32) -> Self {
-        self.generation = self.generation.wrapping_add(revision);
+        self.extra_revision = Some(revision);
         self.extra = None;
         if !items.is_empty() {
             let at = self.data.live_tv_at.unwrap_or(self.data.hubs.len()).min(self.data.hubs.len());
@@ -903,22 +939,43 @@ impl<'a> HubsView<'a> {
         }
         self
     }
+
     /// Generation of the underlying `HubsStore` catalog (`state.catalog_gen`), excluding any
-    /// borrowed `with_shelf` revisions mixed into `generation`. Use this for store-addressed
-    /// commands such as `HubsCmd::Page::seen`.
-    pub fn catalog_generation(self) -> u32 { self.catalog_generation }
+    /// borrowed `with_shelf` revision. Use this for store-addressed commands (`HubsCmd::Page::seen`).
+    pub fn catalog_generation(self) -> CatalogGen { self.catalog_gen }
+
+    /// Product key `(catalog, extra)` of what this view projects, for screen sync invalidation.
+    pub fn view_key(self) -> HubsViewKey {
+        HubsViewKey { catalog: self.catalog_gen, extra: self.extra_revision }
+    }
 
     /// Number of shelves owned by `HubsStore` itself, excluding any borrowed `with_shelf`.
     pub fn catalog_hub_count(self) -> usize { self.data.hubs.len() }
 
-    /// Maps a view row index (`0..hub_count()`) to its index in `HubsStore`'s published catalog
-    /// (`0..catalog_hub_count()`), or `None` for a borrowed `with_shelf` row or out-of-bounds index.
-    pub fn catalog_hub_index(self, index: usize) -> Option<usize> {
+    /// Maps a view row index (`0..hub_count()`) to its [`CatalogRow`] in `HubsStore`'s published
+    /// catalog (`0..catalog_hub_count()`), or `None` for a borrowed `with_shelf` row or out of bounds.
+    pub fn catalog_hub_index(self, index: usize) -> Option<CatalogRow> {
         let index = if let Some(extra) = self.extra {
             if index == extra.at { return None; }
             if index > extra.at { index - 1 } else { index }
         } else { index };
-        (index < self.data.hubs.len()).then_some(index)
+        (index < self.data.hubs.len()).then_some(CatalogRow::new(index))
+    }
+
+    /// Nearest catalog row for a visible or focused `view_row` when no catalog row is directly on
+    /// screen (for example when only the borrowed `with_shelf` row is visible at the bottom).
+    pub fn nearest_catalog_row(self, view_row: usize) -> Option<CatalogRow> {
+        if self.data.hubs.is_empty() { return None; }
+        if let Some(row) = self.catalog_hub_index(view_row) { return Some(row); }
+        Some(CatalogRow::new(view_row.min(self.data.hubs.len() - 1)))
+    }
+
+    /// Clamps a `(lo, hi)` catalog index pair into typed [`CatalogRow`] bounds for `HubsCmd::Hold`.
+    pub fn catalog_hold_band(self, (lo, hi): (usize, usize)) -> Option<(CatalogRow, CatalogRow)> {
+        if self.data.hubs.is_empty() { return None; }
+        let last = self.data.hubs.len() - 1;
+        let lo = lo.min(last);
+        Some((CatalogRow::new(lo), CatalogRow::new(hi.clamp(lo, last))))
     }
 
     pub fn hub_count(self) -> usize { self.data.hubs.len() + usize::from(self.extra.is_some()) }
@@ -926,13 +983,12 @@ impl<'a> HubsView<'a> {
     pub fn hub(self, index: usize) -> Option<HubRef<'a>> {
         if let Some(extra) = self.extra.filter(|extra| index == extra.at) {
             return Some(HubRef {
-                identity: Some(HubIdentity::Identifier { sid: extra.items[0].sid, id: extra.id, key: "" }),
+                identity: Some(HubIdentity::Identifier { sid: ServerId::UNSET, id: extra.id, key: "" }),
                 title: extra.title, source: "", total: extra.items.len(), items: extra.items,
                 offset: 0, more: false, epoch: extra.revision,
             });
         }
-        let index = self.catalog_hub_index(index)?;
-        let row = self.data.hubs.get(index)?;
+        let row = self.data.hubs.get(self.catalog_hub_index(index)?.index())?;
         let end = row.start.checked_add(row.len)?;
         Some(HubRef {
             identity: stable_hub_identity(row, &self.data.items),
@@ -1389,7 +1445,7 @@ fn run_page_cmd(state: &mut PmsState, adapter: &PmsAdapter, scope: &BrowseScope,
         // The asker read a window that a landing has since replaced: where its focus stood in
         // the old one says nothing about the new one, and moving that would slide the cards from
         // under a focus that is nowhere near the edge.
-        HubsCmd::Page { seen, .. } if seen != state.catalog_gen => {}
+        HubsCmd::Page { seen, .. } if seen.raw() != state.catalog_gen => {}
         HubsCmd::Page { id, before, .. } if id == DECK_ID => {
             sync_roster_with_scope(state, scope);
             endpoints = request_deck_page(state, adapter, before, scope, launch);
@@ -4013,7 +4069,7 @@ fn run_settled(
         },
         HubsCmd::Hold { lo, hi } => {
             let before = visible_projection(state);
-            let endpoints = run_hold(state, adapter, scope, lo, hi, launch);
+            let endpoints = run_hold(state, adapter, scope, lo.index(), hi.index(), launch);
             crate::stores::StoreOutcome { changed: before != visible_projection(state), endpoints }
         }
         HubsCmd::Retry => {
@@ -4039,7 +4095,7 @@ fn run_settled(
         },
         HubsCmd::Publish { home_top_visible, focused_hub, press_live } => {
             let before = visible_projection(state);
-            publish_staged(state, scope, home_top_visible, focused_hub, press_live);
+            publish_staged(state, scope, home_top_visible, focused_hub.map(CatalogRow::index), press_live);
             crate::stores::StoreOutcome::changed(visible_projection(state) != before)
         }
     }
@@ -4404,6 +4460,8 @@ fn reset_with_scope(state: &mut PmsState, adapter: &Arc<PmsAdapter>, scope: &Bro
     // a store that no longer waits for it.
     state.jobs.clear();
     state.deck_ask = None;
+    state.hold = (0, HOLD_ROWS - 1);
+    state.publish_memo = None;
     forget_roster(state);
     state.seen_facts = u32::MAX;
     // Adopt the retained pin semantics with the empty commit below: a change from BEFORE this reset

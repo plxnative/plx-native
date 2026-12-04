@@ -1368,6 +1368,33 @@ fn a_landing_that_changed_nothing_the_shelf_sees_restarts_the_ladder_and_is_aske
     assert!((gaps[0] - 0.25).abs() < 0.05, "{gaps:?}");
 }
 
+#[test]
+fn page_cancel_is_silent_after_a_leading_landing_brings_offset_to_zero() {
+    let mut r = settled::<Shelf>(30);
+    r.land_focus(101, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::Before));
+    assert!(r.sect.has_page_request());
+    // Leading landing brings window offset to 0 and advances page_epoch.
+    r.src.epoch += 1;
+    assert_eq!(cancel_frame(&mut r, 0, true), None, "a landing settles the flight so offset=0 must not trigger CancelPage");
+    assert!(!r.sect.has_page_request());
+}
+
+#[test]
+fn page_cancel_is_silent_after_a_trailing_landing_ends_the_list() {
+    let mut r = settled::<Shelf>(30);
+    r.src.more = true;
+    r.land_focus(129, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    assert!(r.sect.has_page_request());
+    // Trailing landing finishes the list (`more = false`) and advances page_epoch.
+    r.src.epoch += 1;
+    r.src.more = false;
+    r.land_focus(110, By::Dir);
+    assert_eq!(cancel_frame(&mut r, 0, true), None, "a landing settles the flight so more=false must not trigger CancelPage");
+    assert!(!r.sect.has_page_request());
+}
+
 // ---- the loading edge: placeholders where the list goes on ------------------------------------
 
 /// How many skeleton cards the shelf paints that are not real cards: every card draws through the

@@ -13,11 +13,12 @@ pub enum HubsCmd {
     /// landings are delivered, so a tick can ask from a window the store has already moved, and
     /// such an ask is refused. The publication it missed re-arms the row, which asks again from
     /// the window that stands if the ask is still due.
-    Page { sid: plx_plex::plex::ServerId, id: String, key: String, before: bool, seen: u32 },
+    Page { sid: plx_plex::plex::ServerId, id: String, key: String, before: bool, seen: crate::pms::CatalogGen },
     CancelPage { sid: plx_plex::plex::ServerId, id: String, key: String },
-    /// The screen holds cards for rows `lo..=hi` (catalog order); every other row keeps only its
-    /// descriptor. Sent when the range changes, from the tick that knows which rows are on screen.
-    Hold { lo: usize, hi: usize },
+    /// The screen holds cards for rows `lo..=hi` (catalog order, typed as [`crate::pms::CatalogRow`]);
+    /// every other row keeps only its descriptor. Sent when the range changes, from the tick that
+    /// knows which rows are on screen.
+    Hold { lo: crate::pms::CatalogRow, hi: crate::pms::CatalogRow },
     /// The read-out's Retry: clear the back-off and ask again.
     Retry,
     /// The profile/account switch.
@@ -41,7 +42,7 @@ pub enum HubsCmd {
     /// While it is visible it lands only if nothing the person can see or is pointing at moves:
     /// no row added, removed or reordered, and every row that changed is outside the held window
     /// or is Continue Watching with the focus elsewhere.
-    Publish { home_top_visible: bool, focused_hub: Option<usize>, press_live: bool },
+    Publish { home_top_visible: bool, focused_hub: Option<crate::pms::CatalogRow>, press_live: bool },
 }
 
 impl HubsCmd {
