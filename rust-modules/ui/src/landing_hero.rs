@@ -37,10 +37,10 @@ pub fn hero_rows(title_h: f32, meta_h: f32, ratings_h: Option<f32>, synopsis_h: 
         Item::new(title_h),
         Item::new(meta_h).before(theme::space::SM),
         ratings_h.map_or(Item::absent(), |h| Item::new(h).before(theme::space::XS)),
-        synopsis_h.map_or(Item::absent(), |h| Item::new(h).before(theme::space::LG)),
+        synopsis_h.map_or(Item::absent(), |h| Item::new(h).before(theme::space::MD)),
         // TextView measures full leading boxes. Their trailing air belongs to the prose;
         // the proposal spends the larger block gap above it, not a second time below it.
-        Item::new(theme::hero::FACTS_H).before(if synopsis_h.is_some() { theme::space::MD } else { theme::space::LG }),
+        Item::new(theme::hero::FACTS_H).before(if synopsis_h.is_some() { theme::space::SM } else { theme::space::MD }),
         Item::new(0.0).before(theme::space::MD),
     ];
     let stack = VStack::new(&items, 0.0, Anchor::Top(title_bottom - title_h));

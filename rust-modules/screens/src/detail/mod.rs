@@ -3216,8 +3216,8 @@ impl DetailScreen {
             uv: plx_gfx::gfx::UV_FULL,
             tint: theme::with_a(theme::dim(theme::TINT_WHITE, 1.0 - sf * 0.55), art_alpha),
         };
-        let visible = hero_alpha(self.scroll.pos, HERO_FADE);
-        let shade = (visible > 0.01).then(|| self.hero_shade(visible));
+	let visible = hero_alpha(self.scroll.pos, HERO_FADE) * art_alpha;
+	let shade = (texture != 0 && visible > 0.01).then(|| self.hero_shade(visible));
         let shade_in_ground = if keyed_ground_over_plane(preview.picture, texture, art_alpha, ground_flat) {
             self.ground.draw_ground(p, Rect::FULL, Some(art), None, shade)
         } else {

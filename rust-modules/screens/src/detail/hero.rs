@@ -784,8 +784,7 @@ fn people_blocks(d: &Detail, button_y: f32, measure: &dyn Measure, mut f: impl F
         cast.as_ref().map(|v| v.measure_h(PEOPLE_W)),
     ];
     let items = heights.map(|h| h.map_or(Item::absent(), Item::new));
-    let bottom = plx_ui::detail_layout::people_box_bottom(button_y, measure.cap_h(theme::size::CAPTION));
-    let stack = VStack::new(&items, 0.0, Anchor::Bottom(bottom));
+    let stack = VStack::new(&items, 0.0, Anchor::Bottom(button_y + CD));
     for span in stack.placed() {
         let view = if span.i == 0 { credit_view.as_ref() } else { cast.as_ref() };
         if let Some(view) = view {

@@ -6,7 +6,7 @@ use super::consts::SCR_W;
 use super::consts::SCR_H;
 
 pub const HERO_TEXT_W: f32 = theme::hero::TEXT_W;
-pub const TITLE_BOTTOM: f32 = 566.0;
+pub const TITLE_BOTTOM: f32 = 594.0;
 pub const PEOPLE_W: f32 = 560.0;
 pub const PEOPLE_LEAD: f32 = 32.0;
 pub const PEOPLE_MAX_LINES: usize = 4;

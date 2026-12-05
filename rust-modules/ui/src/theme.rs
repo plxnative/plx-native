@@ -123,19 +123,19 @@ const GREEN_500: [f32; 4] = rgb8(0x2f, 0xae, 0x5b);
 
 // ── Text ────────────────────────────────────────────────────────────────────
 /// Primary reading text / high-emphasis title. Collapses the 3-4 near-whites.
-pub const TEXT_PRIMARY: [f32; 4] = COOL_0;
+pub const TEXT_PRIMARY: [f32; 4] = WHITE;
 /// Section headings ("Related", "Cast & Crew", About headings) — a touch below primary.
-pub const TEXT_HEADING: [f32; 4] = COOL_50;
+pub const TEXT_HEADING: [f32; 4] = with_a(WHITE, 0.90);
 /// Secondary text: metadata lines, idle row titles.
-pub const TEXT_SECONDARY: [f32; 4] = COOL_300;
+pub const TEXT_SECONDARY: [f32; 4] = with_a(WHITE, 0.72);
 /// **Reading copy** — a multi-line paragraph someone actually reads through, one step brighter than
 /// the label grey above it (`#cdd3dd`, `Details Screen.dc.html`). Its one job today is the detail
 /// hero's synopsis, which is the longest run of text on the page and sits over the backdrop scrim;
 /// at [`TEXT_SECONDARY`] it read as fine print rather than as the blurb. A one-line metadata VALUE
 /// stays secondary — the distinction is paragraph-vs-label, not importance.
-pub const TEXT_READING: [f32; 4] = COOL_200;
+pub const TEXT_READING: [f32; 4] = with_a(WHITE, 0.70);
 /// Tertiary text: runtime, kickers, inactive tabs, About labels, dim/empty states.
-pub const TEXT_TERTIARY: [f32; 4] = COOL_400;
+pub const TEXT_TERTIARY: [f32; 4] = with_a(WHITE, 0.55);
 /// A page-header control's label at rest (`PageHeader`): white at 65%. A value segment beside it
 /// stays full white, so "Collections · 24" reads as a label and a value.
 pub const CONTROL_TEXT_REST: [f32; 4] = with_a(WHITE, 0.65);
@@ -238,7 +238,7 @@ pub mod layout {
 /// Full-bleed hero treatment shared by Home and Detail (1920×1080 proposal).
 pub mod hero {
     /// Both full-bleed heroes use the same reading column in the proposal.
-    pub const TEXT_W: f32 = 943.0;
+    pub const TEXT_W: f32 = 840.0;
     /// Edition, kind, genres and content rating on the Detail hero: regular 24 px, as in the PDF.
     /// Home's hero draws no identity line (board CW-13 v2).
     pub const IDENTITY_SIZE: i32 = super::size::CAPTION;
