@@ -2534,12 +2534,16 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let side_shape = side_reader_shape(
                 video_dp, copy_blocked, part, playback_quality, dv_declared, local_link,
             );
+            let selected_audio_can_enhance = audio_sel.as_ref().is_some_and(|(_, _, id)| {
+                *id > 0 && tracks.iter().find(|t| t.id == *id).is_some_and(|t| t.can_normalize_loudness)
+            });
             let remux_prospect = !copy_blocked
                 && (audio_sel.is_none()
                     || !part_is_streamable(part)
                     || env.direct_play_mode == DirectPlayMode::Disabled
                     || (env.audio_enhancements.any()
-                        && env.pass == plx_plex::plex::serverinfo::Subscription::Yes));
+                        && env.pass == plx_plex::plex::serverinfo::Subscription::Yes
+                        && selected_audio_can_enhance));
             let side_probe_eligible = side_shape
                 && remux_prospect
                 && !env.preview
@@ -3029,8 +3033,13 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             }
             plan.contract.audio = audio;
             // A forced burn is never a copy: the flavour that would otherwise have been the plain remux
-            // above becomes the real re-encode below, carrying the picked subtitle's id.
-            let remux = remux && !force_burn && !burn_for_audio;
+            // above becomes the real re-encode below, carrying the picked subtitle's id. A carried
+            // embedded subtitle the app was drawing (`env.sub_drawn` set) that this plan's link or DV
+            // gate rejects (`!carried_draw`) forces the same re-encode even when audio enhancement is
+            // off, unsubscribed, or unanalyzed: keeping `remux = true` would drop `plan.sub_sid` to 0
+            // while `transcode_spec_carrying_burn` still puts `subtitles=burn` on a remux wire.
+            let carried_burn = env.sub_sid > 0 && env.sub_drawn.is_some() && !carried_draw;
+            let remux = remux && !force_burn && !burn_for_audio && !carried_burn;
             // The subtitle the app draws over the remux: no burn rides the wire (`client_draws`), but the
             // selection is still the real id (persisted, reported, kept by every rebuild). `carried_draw`
             // was computed before the enhancement route so the wire and the landed presenter agree.
@@ -3041,7 +3050,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let reencodes = reencodes_video(directplay, remux, rk);
             let reencode_burns_sidecar = sidecar_id.is_some() && reencodes;
             // **Q-TOP (b): a remembered subtitle is burned only on a route that already re-encodes video**
-            // (`force_burn` and `burn_for_audio` have rebound `remux` above, so they count). It never forces
+            // (`force_burn`, `burn_for_audio` and `carried_burn` have rebound `remux` above, so they count). It never forces
             // a re-encode for a subtitle: a copy remux the app cannot draw shows nothing and says so below.
             // A remembered pick is the profile's choice, not a burn the session was already carrying
             // (`env.sub_sid`), and the ladder only reports it when the server has no sidecar selected.
@@ -4432,11 +4441,12 @@ pub(super) fn pick_dp_subtitle(subs: &[plx_data::metadata::Stream]) -> Option<(i
 
 /// **Does this route already re-encode video?** The one definition of "a burn costs nothing more":
 /// not a direct play, not the codec-copy remux and a Part to encode. Read after `build_stream` has
-/// rebound `remux` for `force_burn` and `burn_for_audio`, it is true for every encode flavour: a
-/// fixed rung (the ceiling denies the remux), adaptive HLS, a relay, a Dolby Vision base layer
-/// (`no_video_copy`), an MDE video `transcode` veto, M7's forced burn and the commentary stand-in's
-/// burn. A server sidecar (`reencode_burns_sidecar`) and a remembered subtitle (Q-TOP (b)) are
-/// burned on exactly such a route; neither asks for a re-encode itself.
+/// rebound `remux` for `force_burn`, `burn_for_audio` and `carried_burn`, it is true for every
+/// encode flavour: a fixed rung (the ceiling denies the remux), adaptive HLS, a relay, a Dolby
+/// Vision base layer (`no_video_copy`), an MDE video `transcode` veto, M7's forced burn, the
+/// commentary stand-in's burn, and a carried embedded subtitle rejected by the side reader. A server
+/// sidecar (`reencode_burns_sidecar`) and a remembered subtitle (Q-TOP (b)) are burned on exactly
+/// such a route; neither asks for a re-encode itself.
 fn reencodes_video(directplay: bool, remux: bool, rk: &str) -> bool {
     !directplay && !remux && !rk.is_empty()
 }
