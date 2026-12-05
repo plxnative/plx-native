@@ -2534,8 +2534,18 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let side_shape = side_reader_shape(
                 video_dp, copy_blocked, part, playback_quality, dv_declared, local_link,
             );
-            let remux_prospect = !copy_blocked && (audio_sel.is_none() || !part_is_streamable(part));
-            let side_link_kbps = (side_shape && remux_prospect)
+            let remux_prospect = !copy_blocked
+                && (audio_sel.is_none()
+                    || !part_is_streamable(part)
+                    || env.direct_play_mode == DirectPlayMode::Disabled
+                    || (env.audio_enhancements.any()
+                        && env.pass == plx_plex::plex::serverinfo::Subscription::Yes));
+            let side_probe_eligible = side_shape
+                && remux_prospect
+                && !env.preview
+                && part.starts_with('/')
+                && source_transport_kbps > 0;
+            let side_link_kbps = side_probe_eligible
                 .then(|| {
                     let url = client.direct_play_url(part, &session).to_url();
                     env.side_link_port.as_ref().and_then(|port| port.measure_kbps(&url))
@@ -2748,11 +2758,29 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 plan.original_declined = Some(why);
                 crate::player::log(&format!("original: no candidate ({})", why.log_name()));
             }
+            // A re-resolve carrying a track the app was drawing re-asks the admission the live route asks
+            // (`decision::side_subs_allowed_for`) with THIS plan's shape, link, Part and bitrate: an
+            // embedded track only stays drawn where the reader is admitted (including the DV refusal in
+            // `side_shape`), a sidecar (negative ordinal) anywhere. Decided before the enhancement route
+            // so a rejected carried embedded track classifies as `SubtitleEffect::Embedded` (forcing a
+            // burn) rather than `SubtitleEffect::Sidecar` (taking a copy remux that would drop it).
+            let carried_draw = env.sub_sid > 0
+                && env.sub_drawn.is_some_and(|ord| {
+                    ord < 0
+                        || (side_shape
+                            && super::decision::side_reader_inputs_admit(
+                                local_link,
+                                part,
+                                source_transport_kbps,
+                                side_link_kbps,
+                            ))
+                });
             // Issue #266: the audio enhancement decorates the Original route only (I5), so it is judged
             // against the candidate captured above — its DV facts (I7), its carried track, and the family
-            // it would play as. `env.sub_sid` is an already-active burn, which reads as Embedded too.
+            // it would play as. `env.sub_sid` is an already-active burn (or a carried embedded track the
+            // reader cannot draw on this plan), which reads as Embedded too.
             let subtitle_effect = if env.sub_sid > 0 {
-                if env.sub_drawn.is_some() { SubtitleEffect::Sidecar } else { SubtitleEffect::Embedded }
+                if carried_draw { SubtitleEffect::Sidecar } else { SubtitleEffect::Embedded }
             } else if side_draws || plan.memory_sidecar.is_some() {
                 SubtitleEffect::Sidecar
             } else {
@@ -3004,21 +3032,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // above becomes the real re-encode below, carrying the picked subtitle's id.
             let remux = remux && !force_burn && !burn_for_audio;
             // The subtitle the app draws over the remux: no burn rides the wire (`client_draws`), but the
-            // selection is still the real id (persisted, reported, kept by every rebuild).
-            // A re-resolve carrying a track the app was drawing re-asks the admission the live route asks
-            // (`decision::side_subs_allowed_for`) with THIS plan's link, Part and bitrate: an embedded track
-            // only stays drawn where the reader is admitted, a sidecar (negative ordinal) anywhere. The
-            // wire and the presenter the landing reads back then cannot disagree.
-            let carried_draw = env.sub_sid > 0
-                && env.sub_drawn.is_some_and(|ord| {
-                    ord < 0
-                        || super::decision::side_reader_inputs_admit(
-                            local_link,
-                            part,
-                            source_transport_kbps,
-                            side_link_kbps,
-                        )
-                });
+            // selection is still the real id (persisted, reported, kept by every rebuild). `carried_draw`
+            // was computed before the enhancement route so the wire and the landed presenter agree.
             let client_draws = remux && (side_draws || carried_draw || sidecar_id.is_some());
             // A server transcode that is not a copy (a capped or HLS re-encode) cannot leave the app to draw
             // the sidecar, and moving the selection to 0 would make PMS discard a downloaded one: it stays
@@ -3035,7 +3050,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // First, ahead of `force_burn`: that arm names the profile-advertised id, 0 for a codec the
                 // app draws but PMS is not told about, which would drop a remembered pick it can burn.
                 id
-            } else if force_burn {
+            } else if force_burn && env.sub_sid == 0 {
                 subtitle_id
             } else if burn_for_audio && env.sub_sid == 0 {
                 sub_pick.map_or(0, |(id, _)| id)
@@ -3068,8 +3083,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // ONE line per plan that could have used the reader, saying what the plan ACTUALLY did
             // with the subtitle — the admission alone would read "burn" for a selection the copy
             // simply drops (Q-TOP (b)), which is the opposite of what the set does.
-            if side_shape && remux_prospect {
-                let outcome = if burn_rides_wire {
+            if side_probe_eligible {
+                let outcome = if directplay {
+                    "is unused (direct play)"
+                } else if burn_rides_wire {
                     "burns the pick into a re-encode"
                 } else if client_draws {
                     "draws it in the app"
