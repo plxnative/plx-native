@@ -414,6 +414,14 @@ pub const EXCLUSIONS: &[Exclusion] = &[
                    (no DolbyHdrInfo node, so no splitter) the same landings play. 5.6.2-21 (jhericurl-jimna) \
                    differs only in that table, which admits 16 to 21, so this row does not name it.",
     },
+    // LG CX, webOS 5.6.2-21 (`jhericurl-jimna`): SMP native `audio/x-opus` stutters continuously.
+    Exclusion {
+        codename: "jhericurl-jimna",
+        limit: Limit::Audio { codec: "opus", max_channels: 0 },
+        evidence: "LG CX on webOS 5.6.2-21 (jhericurl-jimna, AV1 + stereo 48 kHz Opus in MKV): SMP native \
+                   audio/x-opus feed stutters every second non-stop while video plays smoothly; falling \
+                   back to server-converted AAC plays cleanly.",
+    },
 ];
 
 /// Bound the native channels of `codec` in `caps` to `max` (`0`: the codec is not announced at all),
@@ -2111,6 +2119,16 @@ mod tests {
         let applied = apply_exclusions(&mut c, "jhericurl-jervisbay", true, EXCLUSIONS);
         assert_eq!(c.dv_first_picture, DvFirstPicture::IdrOnly);
         assert_eq!(applied, ["dv-first-picture=idr"]);
+    }
+
+    #[test]
+    fn webos_5_6_2_excludes_opus() {
+        let mut c = native_set();
+        assert!(c.audio_has("opus"));
+        let applied = apply_exclusions(&mut c, "jhericurl-jimna", false, EXCLUSIONS);
+        assert_eq!(applied, ["opus=none"]);
+        assert!(!c.audio_has("opus"));
+        assert!(!c.audio_supports("opus", 2));
     }
 
     #[test]
