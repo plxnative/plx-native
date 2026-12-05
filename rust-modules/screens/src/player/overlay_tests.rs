@@ -25,7 +25,7 @@ use plx_ui::fixture::FixtureMeasure;
 use plx_ui::form::FormId;
 use plx_appkit::more_menu::{Action as MoreAction, MoreRow, MorePage};
 use plx_ui::page_stack::TITLE_KEY;
-use plx_appkit::track_menu::{StyleField, TrackPage, TrackRow};
+use plx_appkit::track_menu::{TrackPage, TrackRow};
 use plx_machine::machine::{
     Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, Host, InputEvent, InputKind,
     InputOwner, InstanceId, Machine, MachineId, NavOp, Source, Tick,
@@ -902,43 +902,34 @@ fn tracks_selected(page: &PlayerOverlayScreen) -> Option<TrackRow> {
     menu.selected_id()
 }
 
-/// **A Style pick commits and leaves the Subtitles panel UP; Style and its fields are drill-ins.**
-/// The tone is found by picking and watching the caption change; every track row (including Off)
-/// still commits and closes. OK on a Nav row pushes a page and asks for nothing.
+/// **Style opens Settings' subtitle style page**: the Tracks panel closes, playback pauses (the page
+/// covers the picture) and the loop is asked for the page; nothing is committed.
 #[test]
-fn a_style_pick_commits_without_dismissing_the_tracks_panel() {
-    let _g = plx_base::testlock::serial(); // the panel seeds its tone from the player's global
-    plx_media::player::restore_subtitle_tone(plx_plex::plex::session::SubtitleTone::White);
+fn style_opens_the_subtitle_style_page_and_closes_the_panel() {
+    let _g = plx_base::testlock::serial();
     let ps = plx_media::route::PlaybackSession::IDLE;
     let meta = plx_data::stores::metadata::MetadataStore::default();
     let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
-    // no playing item: Off, then the headerless Timing + Style section; the element is the row's KEY
     let (_, reqs, dismissed) = open_row(&mut page, TrackRow::Style);
-    assert!(!dismissed, "a Nav row keeps the panel open");
+    assert!(dismissed, "the panel closes");
+    assert!(reqs.iter().any(|r| matches!(r, PlayerReq::Transport(Some(false)))), "and pauses: {reqs:?}");
     assert!(!reqs.iter().any(|r| matches!(r, PlayerReq::CommitTrack(_))), "and commits nothing: {reqs:?}");
-    assert_eq!(tracks_path(&page), [TrackPage::Style]);
-    let (_, _, dismissed) = open_row(&mut page, TrackRow::OpenField(StyleField::Color));
-    assert!(!dismissed);
-    assert_eq!(tracks_path(&page), [TrackPage::Style, TrackPage::Picker(StyleField::Color)]);
-    assert_eq!(tracks_selected(&page), Some(TrackRow::Choice(StyleField::Color, 0)), "opens on the checked tone");
+}
 
-    let (_, reqs, dismissed) = open_row(&mut page, TrackRow::Choice(StyleField::Color, 1));
-    assert!(!dismissed, "a Style pick keeps the panel open");
-    assert!(reqs.iter().any(|r| matches!(
-        r,
-        PlayerReq::CommitTrack(plx_appkit::track_menu::TrackCommit::SubtitleTone(
-            plx_plex::plex::session::SubtitleTone::Yellow
-        ))
-    )));
-    assert!(reqs.iter().any(|r| matches!(r, PlayerReq::ExtendHud(_))));
-    assert_eq!(tracks_path(&page).len(), 2, "and stays on the picker page");
-
-    // BACK twice returns to the root, where Off still commits and closes
-    press(&mut page, 0, WCODE_BACK, Edge::Down);
-    press(&mut page, 0, WCODE_BACK, Edge::Down);
-    assert!(tracks_path(&page).is_empty());
-    let (_, _, dismissed) = open_row(&mut page, TrackRow::SubOff);
-    assert!(dismissed, "Off still commits and closes");
+/// Install, as the host's playing item (this test thread's [`test_store`], which every step reads), one
+/// French subtitle under English audio: French is not "yours", so the Subtitles root carries the Other
+/// languages drill-in, a page these tests can push.
+fn install_other_language(ps: &plx_media::route::PlaybackSession) {
+    assert!(test_store().run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(
+        english_audio_with_subs(ps, vec![plx_data::metadata::Stream {
+            id: 1,
+            index: 0,
+            lang: "French".into(),
+            lang_code: "fra".into(),
+            codec: "srt".into(),
+            ..Default::default()
+        }]),
+    ))));
 }
 
 /// **Nav keys through the surface**: BACK and LEFT pop a sub-page (focus returns to the opener by
@@ -949,35 +940,35 @@ fn back_and_left_pop_a_sub_page_and_right_enters_a_nav_row() {
     use plx_ui::consts::{SDLK_LEFT, SDLK_RIGHT};
     let _g = plx_base::testlock::serial();
     let ps = plx_media::route::PlaybackSession::IDLE;
-    let meta = plx_data::stores::metadata::MetadataStore::default();
-    let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    install_other_language(&ps);
+    let mut page = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
 
-    // RIGHT on the Style row enters the page (an edge re-delivery, as the engine does)
-    deliver(&mut page, ScreenEvent::FocusMoved { from: None, to: FocusKey { entry: ENTRY, elem: TrackRow::Style.key().0 }, by: By::Dir });
+    // RIGHT on the Other languages row enters the page (an edge re-delivery, as the engine does)
+    deliver(&mut page, ScreenEvent::FocusMoved { from: None, to: FocusKey { entry: ENTRY, elem: TrackRow::OpenOther.key().0 }, by: By::Dir });
     let (handled, _, dismissed) = press_at_edge(&mut page, SDLK_RIGHT);
     assert_eq!(handled, Handled::Yes);
     assert!(!dismissed);
-    assert_eq!(tracks_path(&page), [TrackPage::Style]);
+    assert_eq!(tracks_path(&page), [TrackPage::OtherLanguages]);
 
     // LEFT pops and lands back on the opener
     let (_, _, dismissed) = press_at_edge(&mut page, SDLK_LEFT);
     assert!(!dismissed, "LEFT on a sub-page is back, not a tab switch or a dismissal");
     assert!(tracks_path(&page).is_empty());
-    assert_eq!(tracks_selected(&page), Some(TrackRow::Style), "focus returned to the opener by id");
+    assert_eq!(tracks_selected(&page), Some(TrackRow::OpenOther), "focus returned to the opener by id");
 
     // BACK pops a sub-page but dismisses the root
-    open_row(&mut page, TrackRow::Style);
+    open_row(&mut page, TrackRow::OpenOther);
     let (_, _, dismissed) = press(&mut page, 0, WCODE_BACK, Edge::Down);
     assert!(!dismissed, "BACK on a sub-page pops");
     assert!(tracks_path(&page).is_empty());
     let (_, _, dismissed) = press(&mut page, 0, WCODE_BACK, Edge::Down);
     assert!(dismissed, "BACK on the root dismisses, as before");
 
-    // root LEFT is still the tab switch: Subtitles -> Audio
-    let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    // root LEFT is still the tab switch: Subtitles -> Audio, which lists the item's one audio track
+    let mut page = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
     press_at_edge(&mut page, SDLK_LEFT);
     let Panel::Tracks(menu) = page.panel() else { panic!("Tracks panel") };
-    assert_eq!(menu.ids(), vec![], "the Audio tab of an empty item has no rows: LEFT switched tabs");
+    assert_eq!(menu.ids(), vec![TrackRow::Audio(0)], "the Audio tab: LEFT switched tabs");
 }
 
 /// **Clicking the "< TITLE" band pops**, acts on no row, and the band is a pointer-only stop: it is
@@ -987,8 +978,8 @@ fn clicking_the_title_band_pops_one_page() {
     use plx_ui::screen::DrawFrame;
     let _g = plx_base::testlock::serial();
     let ps = plx_media::route::PlaybackSession::IDLE;
-    let meta = plx_data::stores::metadata::MetadataStore::default();
-    let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    install_other_language(&ps);
+    let mut page = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
 
     let stops_of = |page: &PlayerOverlayScreen| {
         let cx = cx();
@@ -998,7 +989,7 @@ fn clicking_the_title_band_pops_one_page() {
     };
     assert!(stops_of(&page).iter().all(|s| s.key.elem != TITLE_KEY), "the root has no title band");
 
-    open_row(&mut page, TrackRow::Style);
+    open_row(&mut page, TrackRow::OpenOther);
     let stops = stops_of(&page);
     let title = stops.iter().find(|s| s.key.elem == TITLE_KEY).expect("a pushed page registers its title stop");
     assert_eq!(title.hover, plx_ui::screen::Hover::Ignore, "pointer-only: hovering it moves no focus");
@@ -1013,7 +1004,7 @@ fn clicking_the_title_band_pops_one_page() {
     assert!(!dismissed);
     assert!(!reqs.iter().any(|r| matches!(r, PlayerReq::CommitTrack(_))), "a title click commits nothing");
     assert!(tracks_path(&page).is_empty(), "the click went back one page");
-    assert_eq!(tracks_selected(&page), Some(TrackRow::Style));
+    assert_eq!(tracks_selected(&page), Some(TrackRow::OpenOther));
 }
 
 /// **The panel holds the pointer while it moves and releases it at rest**, and a stop registered
@@ -1024,8 +1015,8 @@ fn the_pointer_is_held_while_a_page_slides_and_released_at_rest() {
     use plx_ui::screen::{DrawFrame, Screen};
     let _g = plx_base::testlock::serial();
     let ps = plx_media::route::PlaybackSession::IDLE;
-    let meta = plx_data::stores::metadata::MetadataStore::default();
-    let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    install_other_language(&ps);
+    let mut page = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
     let tick = |page: &mut PlayerOverlayScreen, ms: u32| {
         plx_machine::motion::report::frame_begin(1.0 / 60.0);
         deliver(page, ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }));
@@ -1033,7 +1024,7 @@ fn the_pointer_is_held_while_a_page_slides_and_released_at_rest() {
     tick(&mut page, 1_000);
     assert!(!Screen::<TestHost>::pointer_held(&page), "a panel at rest takes the pointer");
 
-    open_row(&mut page, TrackRow::Style);
+    open_row(&mut page, TrackRow::OpenOther);
     assert!(Screen::<TestHost>::pointer_held(&page), "a push holds the pointer from the first frame");
     let stops_of = |page: &PlayerOverlayScreen| {
         let cx = cx();
@@ -1058,40 +1049,54 @@ fn the_pointer_is_held_while_a_page_slides_and_released_at_rest() {
     assert_eq!(title.rect, title.rest_rect, "at rest the stop IS its layout");
 }
 
-/// **The replay canon tells pages and return stacks apart**: the tab, the page path, each opener
-/// and the selected KEY all move the hash; the same state hashes the same.
+/// **The replay canon includes the page path, each opener and the selected key**: a pushed page is not
+/// the root, moving the selection moves the hash, a pop returns to the page's own recorded state, and the
+/// same depth reached through a different opener is a different state.
 #[test]
 fn the_replay_canon_includes_the_page_path_and_return_ids() {
     use plx_machine::machine::{Canon, LogicalState};
     let _g = plx_base::testlock::serial();
     let ps = plx_media::route::PlaybackSession::IDLE;
-    let meta = plx_data::stores::metadata::MetadataStore::default();
+    let stream = |id: i64, lang: &str, code: &str, title: &str| plx_data::metadata::Stream {
+        id, index: id, lang: lang.into(), lang_code: code.into(), codec: "srt".into(), title: title.into(), ..Default::default()
+    };
+    // French and German, two tracks each: two language drill-ins on the Other languages page
+    assert!(test_store().run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(english_audio_with_subs(&ps, vec![
+        stream(1, "French", "fra", ""), stream(2, "French", "fra", "SDH"),
+        stream(3, "German", "deu", ""), stream(4, "German", "deu", "SDH"),
+    ])))));
     let fp = |page: &PlayerOverlayScreen| {
         let mut c = Canon::new();
         page.write(&mut c);
         c.finish()
     };
-    let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    let drill_ins = |page: &PlayerOverlayScreen| {
+        let Panel::Tracks(menu) = page.panel() else { panic!("Tracks panel") };
+        menu.ids().into_iter().filter(|id| matches!(id, TrackRow::OpenLang(_))).collect::<Vec<_>>()
+    };
+    let mut page = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
     let root = fp(&page);
-    assert_eq!(root, fp(&PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 })));
-    open_row(&mut page, TrackRow::Style);
-    let style = fp(&page);
-    assert_ne!(style, root, "a pushed page is not the root");
-    open_row(&mut page, TrackRow::OpenField(StyleField::Size));
-    let size = fp(&page);
-    open_row(&mut page, TrackRow::Choice(StyleField::Size, 0)); // inert re-pick keeps the page
-    deliver(&mut page, ScreenEvent::FocusMoved { from: None, to: FocusKey { entry: ENTRY, elem: TrackRow::Choice(StyleField::Size, 2).key().0 }, by: By::Dir });
-    let moved = fp(&page);
-    assert_ne!(moved, size, "the selected key is in the canon");
+    assert_eq!(root, fp(&PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 })));
+    open_row(&mut page, TrackRow::OpenOther);
+    let other = fp(&page);
+    assert_ne!(other, root, "a pushed page is not the root");
+    let langs = drill_ins(&page);
+    assert_eq!(langs.len(), 2, "French and German drill in: {langs:?}");
+    open_row(&mut page, langs[0]);
+    let french = fp(&page);
+    let Panel::Tracks(menu) = page.panel() else { panic!("Tracks panel") };
+    let second = menu.ids()[1];
+    deliver(&mut page, ScreenEvent::FocusMoved { from: None, to: FocusKey { entry: ENTRY, elem: second.key().0 }, by: By::Dir });
+    assert_ne!(fp(&page), french, "the selected key is in the canon");
     press(&mut page, 0, WCODE_BACK, Edge::Down);
-    assert_eq!(fp(&page), style, "popping returns to the Style page's own state");
+    assert_eq!(fp(&page), other, "popping returns to the Other languages page's own state");
 
-    // the same page reached from a different opener is a different state
-    let mut other = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
-    open_row(&mut other, TrackRow::Style);
-    open_row(&mut other, TrackRow::OpenField(StyleField::Color));
-    open_row(&mut page, TrackRow::OpenField(StyleField::Size));
-    assert_ne!(fp(&other), fp(&page));
+    // the same depth reached through a different opener is a different state
+    let mut through_german = PlayerOverlayScreen::new(&ps, test_store().view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    open_row(&mut through_german, TrackRow::OpenOther);
+    open_row(&mut through_german, langs[1]);
+    open_row(&mut page, langs[0]);
+    assert_ne!(fp(&through_german), fp(&page));
 }
 
 /// **OK on the dim Timing row while subtitles are Off is inert — it neither opens the capsule

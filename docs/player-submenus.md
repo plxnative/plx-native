@@ -1,7 +1,7 @@
 # Drill-in sub-menus in the player track-menu popover
 
 Design record for the multi-page Subtitles / Audio popover (Other languages, per-language pages,
-Style pickers) and the table, form and clip primitives it stands on. Planned with an independent
+the subtitle search) and the table, form and clip primitives it stands on. Planned with an independent
 model reviewer over several rounds; this file keeps the decisions and their reasons.
 
 **Status:** PR 1 (table groundwork), the track menu on keyed forms (Settings form migration 5/5,
@@ -13,7 +13,9 @@ scene) and PR 5 (More -> Quality on the shared `ui::page_stack::PageStack`, the 
 scene) are what this repository has. (The Detail hosts' pages, the hero and tile `…` menus, Select Version
 and Audio & Subtitles (with the same Other languages drill-in as here), are on `PageStack` too, driven by `ui::menu::Menu` (one machine for the push, pop, slide, placement and stops)
 and so are the player's Tracks and More menus: there is no per-popover code left.) The replay anchors were re-recorded for PR 2 and again for PR 5
-because the overlay's state shape changed on purpose.
+because the overlay's state shape changed on purpose. The Style page and its Size / Position / Color pickers
+have since left the panel: the Style row is a button that opens Settings' **Subtitle style** page
+(`screens::preferences::subtitle_style`), where position, size, font and color are set over sample pictures.
 
 ## Behaviour
 
@@ -22,7 +24,9 @@ because the overlay's state shape changed on purpose.
   chevron; it hands off to the timing capsule) and Style. **Other languages:** one row per
   language A-Z; a single-track language is a direct pick row, a multi-track one is a "French, 3
   tracks" drill-in. **Language page:** Full / SDH / Forced / Commentary ranked, identical ones
-  numbered. **Style:** Size, Position and Color drill into picker pages with checkmarks. When
+  numbered. **Style:** a button (no chevron, it is not a drill-in): OK closes the panel, pauses the
+  playback (the page covers the picture) and opens Settings' **Subtitle style** page
+  (`TrackOk::OpenStyle`; `screens::player::overlay` asks the loop for `SettingsPage::SubtitleStyle`). When
   the host can run a subtitle search, the root ends with a **Search subtitles** row: its page
   has a Language row (defaulted to the viewer's subtitle preference; a picker of 2-letter
   languages overrides it) and the agent's results; OK on a result downloads it, and once the
@@ -32,7 +36,7 @@ because the overlay's state shape changed on purpose.
 - **Keys:** UP/DOWN move; OK or RIGHT on a Nav row pushes; on a sub-page LEFT/BACK pops and focus
   returns to the opener by semantic id; on the root LEFT/RIGHT switch tabs as before (RIGHT on a
   Nav row pushes instead); BACK on the root dismisses; clicking the "< TITLE" band pops. A track
-  pick at any depth commits and dismisses; a Style pick commits and stays. The menu reopens at the
+  pick at any depth commits and dismisses. The menu reopens at the
   root.
 - **Format badge (owner edit, 2026-10-01):** only image subtitles (PGS/VobSub) show one, a chip with the format's short name ("PGS", "VOBSUB", "DVB" for Plex's `hdmv_pgs_subtitle`, `dvd_subtitle`, `dvb_subtitle`; `sub_layout::image_codec_badge`) that FOLLOWS the row's kind chip (SDH, Forced, External) instead of being outranked by it, so an SDH bitmap track still says what it is; text subtitles show no format, and the design board's "SRT" sub-lines are gone. A kind chip that only repeats the row's own label ("SDH" on the row called SDH) is still dropped; the format never is.
 - **Other languages row:** one Nav row on the root reading the language count (no "N languages" header accessory); when the active track lives behind it (a live change put it there) it reads a check and the track's language instead. On the page, a multi-track language that holds the active track reads a check and that variant ("SDH"), otherwise its track count.
@@ -58,19 +62,17 @@ because the overlay's state shape changed on purpose.
   conservative 30 Mbit/s Part ceiling where nothing was measured): the side reader
   (`plx_play_feed::side_reader`) reads the track from the film's own Part beside the stream, and a pick, a switch
   or Off changes nothing about the stream itself.
-- Per active renderer: image -> Size and Position disabled ("Image subtitles keep their
-  look; gray only dims."); native ASS/SSA -> the same ("Styled subtitles keep
-  ..."). Color stays pickable under every renderer: a gray tints any renderer's pixels
-  (`player_hud::subtitle_tint`); Yellow reaches a synthesized text track and the client's own drawn
-  text, and in an authored ASS/SSA script it replaces the pure-white primary of every style that has one
-  (`player::ass_ink`; the styled note says "white follows the color"), but never a picture subtitle.
-  **Where the pick cannot reach the active subtitle** (a picture, or an
-  ASS/SSA script with no pure-white-primary style) the Color picker shows the Yellow rung disabled
-  (the shared disabled row, grays live) and the reason as its note ("Image subtitles keep their look;
-  gray only dims." / "This subtitle sets its own colors; gray only dims."), instead of a checked Yellow
-  that does nothing; the stored pick stays checked and saved. The one fact is
-  `player::subtitle_takes_colour(ps, codec)`, read into the `SubSig` (so it refreshes live, an ASS
-  header arriving after the page opened included). It is a pure read of the session: the header's half
+- Per active renderer, one note under the Style row says what the style page cannot reach
+  (`SubRenderer::note`, carried to the shared builder as `SubtitleRoute::style_note`): only the client's
+  plain-text caption follows position, size and font, so an image subtitle reads "Image subtitles keep
+  their look; gray only dims." and a native ASS/SSA one "Styled subtitles keep their look; white follows
+  the color." or, when no style of the script is pure white, "This subtitle sets its own colors; gray
+  only dims.". A gray tints any renderer's pixels (`player_hud::subtitle_tint`); Yellow reaches a
+  synthesized text track and the client's own drawn text, and in an authored ASS/SSA script it replaces
+  the pure-white primary of every style that has one (`player::ass_ink`), but never a picture subtitle.
+  The Style row stays live under every renderer (the grays reach them all); plain text carries no note.
+  The one colour fact is `player::subtitle_takes_colour(ps, codec)`, read into the `SubSig` (so the note
+  refreshes live, an ASS header arriving after the menu opened included). It is a pure read of the session: the header's half
   is a value of the readout that the app delivers once a tick (`player::deliver_subtitle_ink`), so the
   menu reads no subtitle registry.
 - A DISABLED row (`FormSection::disabled`, `Row::disabled`) is focusable so the viewer can read why,
@@ -80,30 +82,30 @@ because the overlay's state shape changed on purpose.
 
 ## Persistence and live preview
 
-One optimistic operation, no deferred publication: `route::select_subtitle_size/position(v)` on the
-main thread is `route::choose::<S>(v, How::Optimistic(..))`, the one write door: it stores the live
-cell, invalidates, and queues the durable write behind it, which never touches the cell again
-(`player::set_subtitle_tone` is the same call). Settings'
-Size/Position/Color arms use the same call, so no completion can overwrite a newer live pick; durable
-writes are FIFO on the worker, last submitted wins. A failed write is logged, never alerted over
+One optimistic operation, no deferred publication: every caption preference (size, position, font,
+color) is written by the Subtitle style page through `PreferenceCmd::Choose`, which the app performs
+as `route::choose::<S>(v, How::Optimistic(..))`, the one write door: it stores the live cell,
+invalidates, and queues the durable write behind it, which never touches the cell again. The page
+writes only what changed, one setting after another, and pops on the last durable receipt, so no
+completion can overwrite a newer live pick; durable writes are FIFO on the worker, last submitted wins. A failed write is logged, never alerted over
 video, and claims nothing about the next boot. The live value survives BACK and dismissal (global
 state, not panel state).
 
 ## Focus identity
 
 Each page declares rows with semantic ids, one alphabet for every page: `appkit::track_menu::TrackRow`
-(`Audio(i)`, `Boost`, `Loudness`, `SubOff`, `SubForcedOnly`, `Sub(i)`, `Timing`, `Style`, `OpenField(field)`,
-`Choice(field, rung)`, `OpenOther`, `OpenLang(lang)`). Selection and saved openers
+(`Audio(i)`, `Boost`, `Loudness`, `SubOff`, `SubForcedOnly`, `Sub(i)`, `Timing`, `Style`, `OpenOther`,
+`OpenLang(lang)` and the search's rows). Selection and saved openers
 are stored by id. `RowKey` is a hand-assigned family base plus a STABLE ordinal (the track's index
 in the item's list, never a list position): `0x0001_0000` Audio, `0x0002_0000` the DSP pair,
-`0x0003_0000` Off (`0x0003_0001` Forced only), `0x0004_0000` tracks, `0x0005_0000` Timing/Style, `0x0006_0000` the Style
-page's drill-ins, `0x0007_0000` picker rungs (one 256-wide block per field), `0x0008_0000` the Other languages
+`0x0003_0000` Off (`0x0003_0001` Forced only), `0x0004_0000` tracks, `0x0005_0000` Timing/Style (`0x0006_0000`
+and `0x0007_0000` were the retired Style page's drill-ins and picker rungs), `0x0008_0000` the Other languages
 drill-in and `0x0009_0000 +` a language's drill-in, which uses its slot on the Other page instead of
 a track index. `OpenLang` carries the language's `LangId`, the stream id of its first track in the
 FULL item list, not the currently offered members. Initial focus
 per page is an explicit id (root: active track, the Other languages row when the active track is
 behind it, or Off; language page: active variant else first;
-Other languages: the checked row else first; picker: the checked choice; Style: Size);
+Other languages: the checked row else first);
 `opening_row` is only the fallback. LEFT/RIGHT stay on `EdgeRule::Screen` -> edge key; there is no
 second ladder.
 
@@ -205,9 +207,10 @@ On the root the change refreshes in place. On a sub-page the page is refreshed i
 ## Device frame-time check
 
 `track-menu-submenu-osc` (`tests/manifest.json`; trigger `plxnative-submenuosc=<period_ms>`,
-`dev::scenarios::submenuosc_arm`) loops real keys through the Subtitles menu: Style, the Size
-picker, back, back, Other languages and back (when the item has more than one subtitle language),
-the Audio tab and back. It needs no Plex account. Its `worst_ceiling_ms` of 25 is a budget, and
+`dev::scenarios::submenuosc_arm`) loops real keys through the Subtitles menu: Other languages and
+back (when the item has more than one subtitle language), the Audio tab and back. (Until the Style
+pickers left the panel the cycle also pushed Style and its Size picker; the measurements below were
+taken with them.) It needs no Plex account. Its `worst_ceiling_ms` of 25 is a budget, and
 the TV does not meet it yet. Measured on 2026-10-01 (screen on, 90 s legs, guest + mock), the grade
 (the 2nd-highest post-warmup `worstframe=`) was 25.3–29.5 ms on most legs and 42.0 ms on one, at
 59–61 fps. The legs were taken across commits `60bf990cc` → `929e28e9a`, not on one build; only

@@ -38,7 +38,7 @@ use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
     DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
-    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitlePosition,
+    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
     UnderPostersPref,
 };
@@ -143,7 +143,21 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleSize = 1, SubtitlePosition = 0, SubtitleTone = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, HdrOverlayBrightness = 1);
+
+/// Packed as its percentage, so any size round-trips; its seed is Medium's.
+impl Packed for SubtitleSize {
+    const SEED: u16 = SubtitleSize::Medium.percent();
+    fn to_bits(self) -> u16 { self.percent() }
+    fn from_bits(b: u16) -> Self { SubtitleSize::from_percent(b) }
+}
+
+/// Packed by its place on the px ladder; its seed is Low's place, not a literal.
+impl Packed for SubtitlePosition {
+    const SEED: u16 = SubtitlePosition::LOW.index() as u16;
+    fn to_bits(self) -> u16 { u16::from(self.index()) }
+    fn from_bits(b: u16) -> Self { SubtitlePosition::from_index(u8::try_from(b).unwrap_or(u8::MAX)) }
+}
 
 impl Packed for DirectPlayMode {
     const SEED: u16 = 0;
@@ -271,6 +285,10 @@ live_cell!(
     pub(super) SUBTITLE_SIZE: SubtitleSize, "subtitle size preference"
 );
 live_cell!(
+    /// The client-rendered text subtitles' typeface: the family the synthesized style names.
+    pub(super) SUBTITLE_FONT: SubtitleFont, "subtitle font preference"
+);
+live_cell!(
     /// The client-rendered subtitle caption's vertical placement. Only the plain-text caption draw
     /// moves with this; image (PGS/VobSub) captions and native ASS/SSA keep their own placement.
     pub(super) SUBTITLE_POSITION: SubtitlePosition, "subtitle position preference"
@@ -347,6 +365,7 @@ live_setting!(DeckPressPref, DECK_PRESS, "deck press");
 live_setting!(UnderPostersPref, UNDER_POSTERS, "under posters");
 live_setting!(SubtitleSizePref, SUBTITLE_SIZE, "subtitle size");
 live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
+live_setting!(SubtitleFontPref, SUBTITLE_FONT, "subtitle font");
 live_setting!(HdrOverlayBrightnessPref, HDR_OVERLAY_BRIGHTNESS, "HDR overlay brightness");
 live_setting!(SubtitleTonePref, crate::player::SUBTITLE_TONE, "subtitle tone");
 live_setting!(AudioEnhancementsPref, crate::player::AUDIO_ENHANCEMENTS, "audio enhancements");
@@ -412,6 +431,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<SubtitleTonePref>(),
     LiveRow::of::<SubtitleSizePref>(),
     LiveRow::of::<SubtitlePositionPref>(),
+    LiveRow::of::<SubtitleFontPref>(),
     LiveRow::of::<HdrOverlayBrightnessPref>(),
     LiveRow::of::<NextEpisodeModePref>(),
     LiveRow::of::<SkipIntervalPref>(),
@@ -865,6 +885,7 @@ choices! {
     HudEndTime => HudEndTimePref,
     SubtitleSize => SubtitleSizePref,
     SubtitlePosition => SubtitlePositionPref,
+    SubtitleFont => SubtitleFontPref,
     SubtitleTone => SubtitleTonePref,
     HdrOverlayBrightness => HdrOverlayBrightnessPref,
 }
@@ -1032,6 +1053,9 @@ pub fn restore_subtitle_position(position: SubtitlePosition) { restore_live::<Su
 pub fn select_subtitle_position(position: SubtitlePosition, reply: Option<Sender<bool>>) {
     choose::<SubtitlePositionPref>(position, How::Optimistic(reply));
 }
+
+pub fn subtitle_font() -> SubtitleFont { SubtitleFontPref::live() }
+pub fn restore_subtitle_font(font: SubtitleFont) { restore_live::<SubtitleFontPref>(font) }
 
 pub fn hdr_overlay_brightness() -> HdrOverlayBrightness { HdrOverlayBrightnessPref::live() }
 pub fn restore_hdr_overlay_brightness(brightness: HdrOverlayBrightness) {

@@ -262,5 +262,6 @@
   "widgets.live.next_at": "Daarna om {time}",
   "widgets.live.entry_none": "Geen zender {number}",
   "widgets.live.entry_more": "+{count} meer · ▲ ▼ om te scrollen",
-  "widgets.live.playing": "Speelt"
+  "widgets.live.playing": "Speelt",
+  "widgets.tracks.style_font": "Lettertype"
 }

@@ -195,6 +195,18 @@ stroke colour set to white.
 The remaining icons in the application are original work by the PlxNative author. See section 4
 for a trademark note that applies to some of them.
 
+### 2.2a Sample pictures shipped beside `plxnative`
+
+The Subtitle style page (Settings > Audio & Subtitles > Subtitle style) shows five
+stills, cropped to 16:9, 1.85:1, 2.00:1, 2.39:1 and 4:3 (`pkg/subsample-*.jpg`):
+
+- **Big Buck Bunny** (2008) — Copyright (C) Blender Foundation, www.bigbuckbunny.org. Licence:
+  **Creative Commons Attribution 3.0** (https://creativecommons.org/licenses/by/3.0/).
+- **Sintel** (2010) — Copyright (C) Blender Foundation, www.sintel.org. Licence: **Creative Commons
+  Attribution 3.0** (https://creativecommons.org/licenses/by/3.0/).
+
+*Modified*: single frames, cropped to the aspect ratios above. The page itself carries the credit.
+
 ### 2.3 Fonts
 
 **Inter** — `appfont.ttf`, `appfont-bold.ttf`
@@ -294,6 +306,27 @@ by URL, size and sha256.
 Their runs are shaped by the bundled ASS renderer's UI text surface (HarfBuzz, FriBidi and
 FreeType, section 1.2), so Arabic, Persian, Urdu and Hebrew titles draw joined and in reading
 order instead of as empty boxes.
+
+**Subtitle fonts** — `subfont-atkinson-bold.ttf`, `subfont-opensans-bold.ttf`, `subfont-arimo-bold.ttf`
+The faces the Subtitle style page's Font choice offers besides Inter and the television's own LG
+Display (which is read from the set and not shipped). Each is the upstream static Bold TrueType,
+shipped byte for byte (**unmodified**):
+
+- **Atkinson Hyperlegible Next Bold** — Copyright 2020-2024 The Atkinson Hyperlegible Next Project
+  Authors (https://github.com/googlefonts/atkinson-hyperlegible-next). sha256
+  `994414047df66bb4998d01c1cb1eeb4a2ddc4622d1aa56bbb8adbeca7645b041`.
+- **Open Sans Bold** — Copyright 2020 The Open Sans Project Authors
+  (https://github.com/googlefonts/opensans). sha256
+  `27da758f4dcac9a65abe914c13b463b42982b9909bc65713424099f4810bd1e6`.
+- **Arimo Bold** — Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo).
+  sha256 `d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba`.
+
+Licence (all three): **SIL Open Font License 1.1**; each font's copyright statement and the licence
+text ship in this package as `OFL-subtitle-fonts.txt`. None of the copyright statements declares a
+**Reserved Font Name**, so the family names are retained.
+
+*Why they ship:* text subtitles are drawn in the face the viewer picks (`player::text_style`'s
+`FontFace`); letters a face lacks fall back to Inter and the Noto subtitle faces above.
 
 ### 2.4 Rust code statically linked into `plxnative`
 

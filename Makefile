@@ -1307,10 +1307,20 @@ ICONS     = $(if $(filter stable,$(FLAVOR)),pkg/icon.png pkg/largeIcon.png,$(ICO
 # a Cloud Test Lab set has no ssh and the package is the only channel into it. GITIGNORED, 0600,
 # and in `.claude/hooks/outbound-guard.py`'s PRIVATE_FILES — it carries a live credential.
 LAB_FILES = $(if $(LAB),pkg/lab.json,)
+# The sample pictures of Settings' Subtitle style page (`screens::preferences::subtitle_style`), read
+# from the install directory by the image source (`tex::BUNDLED_PREFIX`). Stills from Blender Foundation
+# films, CC BY 3.0 (THIRD-PARTY-NOTICES.md).
+SUBTITLE_SAMPLES = pkg/subsample-16x9.jpg pkg/subsample-185.jpg pkg/subsample-200.jpg \
+            pkg/subsample-239.jpg pkg/subsample-4x3.jpg
+# The alternative subtitle typefaces (the Font tab of Settings > Audio & Subtitles > Subtitle style), SIL OFL 1.1, with
+# their licences in one file. `media::player::text_style::FontFace` names them.
+SUBTITLE_FONTS = pkg/subfont-atkinson-bold.ttf pkg/subfont-opensans-bold.ttf pkg/subfont-arimo-bold.ttf \
+            pkg/OFL-subtitle-fonts.txt
 APP_FILES = pkg/plxnative $(SENTRY_HANDLER) $(APPINFO) $(ICONS) pkg/splash.png \
             pkg/appfont.ttf pkg/appfont-bold.ttf pkg/appfont-cjk.ttf pkg/appfont-emoji.ttf pkg/OFL.txt \
             pkg/appfont-arabic.ttf pkg/appfont-arabic-bold.ttf pkg/appfont-hebrew.ttf pkg/appfont-hebrew-bold.ttf \
             pkg/le-roots.pem \
+            $(SUBTITLE_SAMPLES) $(SUBTITLE_FONTS) \
             THIRD-PARTY-NOTICES.md LICENSING.md \
             $(LAB_FILES) \
             $(FFMPEG_STAGED) $(LIBASS_STAGED)
@@ -2578,6 +2588,9 @@ check-ass: $(LIBASS_HOST_STAGED)
 	# The same library's UI text surface (ABI 4): Arabic and Hebrew runs, gfx/src/rtl.rs.
 	cd rust-modules && CARGO_INCREMENTAL=0 PLXNATIVE_APP_DIR="$(CURDIR)/pkg" PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_TOOLCHAIN) test --lib -p plx_gfx rtl:: -- --include-ignored
+	# The subtitle style page's face preview runs, through the same surface (gfx/src/caption_run.rs).
+	cd rust-modules && CARGO_INCREMENTAL=0 PLXNATIVE_APP_DIR="$(CURDIR)/pkg" PATH="$$HOME/.cargo/bin:$$PATH" \
+	  cargo +$(RUST_TOOLCHAIN) test --lib -p plx_gfx caption_run:: -- --include-ignored
 
 $(FFMPEG_HOST_INC)/libavformat/avformat.h: ci/build-ffmpeg.sh ci/deps.py ci/dependencies.json
 	HOST=1 ./ci/build-ffmpeg.sh

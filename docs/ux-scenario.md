@@ -680,9 +680,9 @@ full-screen sheet. All three are modal while open: they take every key, and BACK
   statistics, plus **Send diagnostics** when that row is enabled. LEFT/RIGHT are deliberately
   swallowed here: it is one column.
 
-The player's Subtitles menu has a **Style** page (size, position and color; `docs/player-submenus.md`):
-a color the active subtitle cannot take (a picture subtitle, or a styled script with no white text) is
-shown dimmed with its reason, never as a checked choice that does nothing. Those are the app's own
+The player's Subtitles menu has a **Style** row that opens Settings' Subtitle style page (position, size,
+font and color over sample pictures; `docs/player-submenus.md`): under a subtitle the style cannot fully
+reach (a picture subtitle, or a styled script) one note under the row says what it keeps. Those are the app's own
 settings: its client-rendered subtitles do not read the television's own subtitle settings — stated
 here because that is what makes the second half of checklist #48 N/A rather than failing.
 

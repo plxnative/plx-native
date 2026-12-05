@@ -398,6 +398,12 @@ impl Art<'_> {
         Art::Thumb { sid: crate::tex::CONTENT_SOURCE, key: url, res: (1920, 1080) }
     }
 
+    /// A picture shipped in the app's own install directory, named by its full key
+    /// ([`crate::tex::BUNDLED_PREFIX`] and the filename). Resolved by the shared image cache from disk.
+    pub fn bundled(key: &str) -> Art<'_> {
+        Art::Thumb { sid: crate::tex::CONTENT_SOURCE, key, res: (1920, 1080) }
+    }
+
     fn motion_identity_for(&self, resolved: Option<(u16, &str)>) -> Option<crate::card_motion::Identity> {
         use std::hash::{Hash, Hasher};
         let (owner, sid, key, kind) = match self {

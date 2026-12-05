@@ -811,6 +811,15 @@ class ReplayFixtures(unittest.TestCase):
                     changed = copy.deepcopy(header)
                     changed['init']['data']['ui_preferences'][key] = variant
                     check(changed, 0)
+            # Size and position may also be numbers inside their domains (a profile's own pick).
+            for key, (low, high, step) in tool['UI_NUMBERS'].items():
+                for number, expected in ((low, 0), (low + step, 0), (high, 0), (low - step, 1), (high + step, 1), (str(low), 1)):
+                    changed = copy.deepcopy(header)
+                    changed['init']['data']['ui_preferences'][key] = number
+                    check(changed, expected)
+            changed = copy.deepcopy(header)
+            changed['init']['data']['ui_preferences']['subtitle_position'] = 105
+            check(changed, 1)
             for key in ('install_language', 'running_language'):
                 for language in tool['LANGUAGE_ENUM']:
                     changed = copy.deepcopy(header)
@@ -867,14 +876,22 @@ class ReplayFixtures(unittest.TestCase):
         session = (root / 'rust-modules/plex/src/plex/session.rs').read_text()
         options = (root / 'rust-modules/plex/src/plex/session/playback_options.rs').read_text()
         # Read only the reviewed fieldless enum declarations: no soft-parse aliases or labels.
-        types = dict(playback_quality='PlaybackQuality', subtitle_tone='SubtitleTone', subtitle_size='SubtitleSize',
-                     subtitle_position='SubtitlePosition', hdr_overlay_brightness='HdrOverlayBrightness',
+        types = dict(playback_quality='PlaybackQuality', subtitle_tone='SubtitleTone', hdr_overlay_brightness='HdrOverlayBrightness',
                      next_episode_mode='NextEpisodeMode', skip_interval='SkipInterval', deck_press='DeckPress',
                      instant_dpad_seeking='InstantDpadSeeking', uri_engine='UriEngine', dolby_vision_mode='DolbyVisionMode')
         for key, name in types.items():
             source = options if key in ('instant_dpad_seeking', 'uri_engine', 'dolby_vision_mode') else session
             body = re.search(r'pub enum ' + name + r' \{(.*?)\n\}', source, re.S).group(1)
             self.assertEqual(tuple(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', body)), tool['UI_ENUMS'][key])
+        # Size and position are numbers with named presets: the names are the deserializer's own list,
+        # the numeric domain its consts.
+        for key, name, low, high, step in (('subtitle_size', 'SubtitleSize', 'MIN_PCT', 'MAX_PCT', None),
+                                           ('subtitle_position', 'SubtitlePosition', 'MIN_PX', 'MAX_PX', 'STEP_PX')):
+            de = re.search(r"impl<'de> Deserialize<'de> for " + name + r" \{.*?unknown_variant\(&name, &\[(.*?)\]\)", session, re.S).group(1)
+            self.assertEqual(tuple(re.findall(r'"([^"]+)"', de)), tool['UI_ENUMS'][key])
+            impl = re.search(r'impl ' + name + r' \{(.*?)\n\}', session, re.S).group(1)
+            const = lambda c: int(re.search(r'pub const ' + c + r': u16 = (\d+);', impl).group(1))
+            self.assertEqual(tool['UI_NUMBERS'][key], (const(low), const(high), const(step) if step else 1))
         direct = re.search(r'pub enum DirectPlayMode \{(.*?)\n\}', session, re.S).group(1)
         self.assertEqual(tuple(v.lower() for v in re.findall(r'^    (\w+),', direct, re.M)), tool['UI_ENUMS']['direct_play_mode'])
         ladder = re.search(r'pub enum UnderPostersLadder \{(.*?)\n\}', session, re.S).group(1)

@@ -266,5 +266,6 @@
   "widgets.live.next_at": "Dopo, alle {time}",
   "widgets.live.entry_none": "Nessun canale {number}",
   "widgets.live.entry_more": "+{count} altri · ▲ ▼ per scorrere",
-  "widgets.live.playing": "In riproduzione"
+  "widgets.live.playing": "In riproduzione",
+  "widgets.tracks.style_font": "Carattere"
 }

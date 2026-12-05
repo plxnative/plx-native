@@ -127,6 +127,9 @@ pub struct SubtitleRoute {
     /// The show's remembered subtitle was chosen for this play and the route shows none of it: one inert note
     /// closes the first group.
     pub memory_note: bool,
+    /// What the caption style cannot reach on the subtitle on screen (a picture keeps its look, a styled script
+    /// its layout), when it is not plain text: one inert note under the Style row.
+    pub style_note: Option<&'static str>,
 }
 
 /// **The context a page's rows are built for**: what every page reads, the checked audio and subtitle.
@@ -300,12 +303,15 @@ pub fn subtitles_page(cx: &TrackCx<'_>, model: &SubModel, route: Option<&Subtitl
                     .disabled(f.burn.is_some()),
                 (SubRow::Style, Some(f)) => {
                     let out = out
-                        .item(id, RowKind::Nav(TrackPage::Style), (), Row::new(msg::widgets_tracks_style()))
+                        .item(id, RowKind::Button, (), Row::new(msg::widgets_tracks_style()))
                         .disabled(f.burn.is_some());
                     match f.burn {
                         Some(plx_media::route::BurnReason::AudioConversion) => out.note(msg::widgets_tracks_sub_burn_audio()),
                         Some(plx_media::route::BurnReason::Quality) => out.note(msg::widgets_tracks_sub_burn_quality()),
-                        None => out,
+                        None => match f.style_note {
+                            Some(note) => out.note(note),
+                            None => out,
+                        },
                     }
                 }
             }

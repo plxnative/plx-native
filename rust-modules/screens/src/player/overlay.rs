@@ -324,9 +324,7 @@ impl PlayerOverlayScreen {
         let anchor = anchor.unwrap_or_else(menu_anchor);
         let panel = match kind {
             OverlayKind::Tracks { tab } => Panel::Tracks(plx_base::diag::spans::span("tmnew", || {
-                plx_appkit::track_menu::TrackMenuState::new_with_preferences(ps, meta, tab, subtitle_yours_langs(ps, meta), offer_search,
-                                    inputs.preference::<plx_plex::plex::session::SubtitleSizePref>(), inputs.preference::<plx_plex::plex::session::SubtitlePositionPref>(),
-                                    anchor)
+                plx_appkit::track_menu::TrackMenuState::new_with_anchor(ps, meta, tab, subtitle_yours_langs(ps, meta), offer_search, anchor)
             })),
             // A quality entry is the ordinary menu under Force Direct Play, which offers no
             // Quality section so there is no rung to land on, and so is a Speed entry when the
@@ -463,7 +461,7 @@ impl PlayerOverlayScreen {
             Panel::Tracks(p) => match p.commit_sub_track(i, meta) {
                 TrackOk::Commit { commit, .. } => Some(commit),
                 TrackOk::Dismiss | TrackOk::OpenTiming | TrackOk::Inert | TrackOk::Navigated
-                | TrackOk::Search(_) | TrackOk::Edge => None,
+                | TrackOk::Search(_) | TrackOk::Edge | TrackOk::OpenStyle => None,
             },
             _ => None,
         }
@@ -489,7 +487,7 @@ impl PlayerOverlayScreen {
             return match p.step(ps, meta, Event::Ok(key.0)) {
                 TrackOk::Commit { commit, .. } => Some(commit),
                 TrackOk::Dismiss | TrackOk::OpenTiming | TrackOk::Inert | TrackOk::Navigated
-                | TrackOk::Search(_) | TrackOk::Edge => None,
+                | TrackOk::Search(_) | TrackOk::Edge | TrackOk::OpenStyle => None,
             };
         }
         None
@@ -553,6 +551,17 @@ impl PlayerOverlayScreen {
                         plx_data::stores::StoreCmd::SubtitleSearch(cmd),
                     )));
                     self.moved(fx);
+                }
+                TrackOk::OpenStyle => {
+                    // Style: close the panel, pause (the page covers the picture and the viewer resumes on
+                    // their return), and ask for Settings' subtitle style page. It stands alone on the
+                    // Settings surface, so its save or BACK lands back on the player.
+                    self.dismiss(fx);
+                    Self::ask(fx, PlayerReq::Transport(Some(false)));
+                    fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::OpenSettings(
+                        crate::registry::SettingsPage::SubtitleStyle,
+                    ))));
+                    self.closing(fx);
                 }
                 TrackOk::OpenTiming => {
                     // The Tracks→Timing hand-off (plan §4): dismiss THIS entry and ask for a fresh

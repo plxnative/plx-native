@@ -266,5 +266,6 @@
   "widgets.live.next_at": "A seguir, às {time}",
   "widgets.live.entry_none": "Nenhum canal {number}",
   "widgets.live.entry_more": "+{count} mais · ▲ ▼ para rolar",
-  "widgets.live.playing": "A reproduzir"
+  "widgets.live.playing": "A reproduzir",
+  "widgets.tracks.style_font": "Tipo de letra"
 }

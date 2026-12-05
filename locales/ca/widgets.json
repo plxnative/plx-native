@@ -266,5 +266,6 @@
   "widgets.live.next_at": "A continuació, a les {time}",
   "widgets.live.entry_none": "Cap canal {number}",
   "widgets.live.entry_more": "+{count} més · ▲ ▼ per desplaçar",
-  "widgets.live.playing": "Reproduint"
+  "widgets.live.playing": "Reproduint",
+  "widgets.tracks.style_font": "Tipus de lletra"
 }

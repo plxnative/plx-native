@@ -65,35 +65,30 @@
 //! remux the app cannot draw), Off is on screen, so the first group closes with one inert
 //! reason ([`track_rows::SubtitleRoute::memory_note`], `route::cur_memory_note`), absent everywhere else.
 //!
-//! **Style is a drill-in, and the Subtitles tab is a page stack** (`docs/player-submenus.md`). The
-//! Style row is a [`RowKind::Nav`] onto [`TrackPage::Style`], whose Size, Position and Color rows
-//! each read out their current value and push a picker page ([`TrackPage::Picker`]) of
-//! [`RowKind::Choice`] rows with the current rung checked. A push remembers the opener's id and the
+//! **Style opens Settings' subtitle style page, and the Subtitles tab is a page stack**
+//! (`docs/player-submenus.md`). The Style row is a button: OK on it hands the viewer to the one page
+//! where every caption look is set over sample pictures ([`TrackOk::OpenStyle`]). The drill-ins are
+//! Other languages and Search. A push remembers the opener's id and the
 //! scroll ([`page_stack::Saved`]); a pop ([`TrackMenuState::pop`], LEFT or BACK, or a click on the title band,
 //! whose pointer-only stop is [`TITLE_KEY`]) restores both, so focus returns to the row that opened
 //! the page by id. OK or RIGHT on a Nav row pushes ([`TrackMenuState::on_right`]); LEFT on the root
 //! is still the tab switch and BACK on the root dismisses. Every page opens on an explicit id
-//! (a [`Page`]'s `initial`, [`TrackCore::build_page`]). A picker pick commits live and leaves the panel and page
-//! open ([`TrackOk::Commit`]'s `keep_open`), so a run of picks is felt at once.
+//! (a [`Page`]'s `initial`, [`TrackCore::build_page`]).
 //!
 //! **What Style can reach depends on the active renderer** ([`SubRenderer`]): only the client's
-//! plain-text caption follows Size and Position, so under an image (PGS/VobSub) or native ASS/SSA
-//! subtitle those two rows are dim, focusable and inert, with a separate note each. Color stays
-//! pickable under every renderer: a gray tints any of them (the bitmap tint,
-//! `player_hud::subtitle_tint`); Yellow is the colour of a synthesized text header and of the
+//! plain-text caption follows the style page's Size, Position and Font, so under an image (PGS/VobSub)
+//! or native ASS/SSA subtitle one note under the Style row says what still reaches it
+//! ([`SubRenderer::note`]). Color reaches every renderer in part: a gray tints any of them (the bitmap
+//! tint, `player_hud::subtitle_tint`); Yellow is the colour of a synthesized text header and of the
 //! client's own drawn text, and in an authored ASS/SSA script it replaces the pure-white primary of
 //! every style that has one (`plx_media::player::ass_ink`). Whether the pick's colours reach the
 //! active subtitle is ONE media fact, `plx_media::player::subtitle_takes_colour` (a picture: never;
 //! text: always; ASS/SSA: when the header that reaches libass has a white-primary style), a pure read of
 //! the session (the header's half is a value of its readout that the app delivers once a tick,
 //! `player::deliver_subtitle_ink`: the menu reads no subtitle registry), taken into
-//! [`SubSig`] and [`TrackMenuState::takes_colour`]. Where it is false the Color picker shows the Yellow
-//! rung DISABLED (the shared disabled row: dim, focusable, inert; the grays stay live), with the reason
-//! as the page's note and on the Style page ("gray only dims"), and a stored Yellow pick stays the
-//! checked rung and the saved preference: the menu never rewrites the pick. Size and Position are
-//! persisted by `route::select_subtitle_size` / `select_subtitle_position` and Color by
-//! `player::set_subtitle_tone`: all three are one call into the one write door (`route::choose`,
-//! `How::Optimistic`: live value first, the durable write second, never republished).
+//! [`SubSig`] and [`TrackCore::takes_colour`], and it picks which note the row carries. The menu
+//! never rewrites a pick. Every style preference is persisted through the one write door
+//! (`route::choose`, `How::Optimistic`: live value first, the durable write second, never republished).
 //!
 //! **A sub-page never outlives the root it was built on.** The root's [`SubSig`] — subs
 //! fingerprint, active index, renderer kind, transcoding, presenter and enhancement route — is
@@ -113,7 +108,7 @@
 //! single track stays open, and popping it lands on that track's direct row.
 use plx_data::metadata;
 use plx_data::metadata::sub_layout::{self, LangId, OtherLang, RowTarget, SubModel, SubRow};
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::geom::IndexElem;
 use plx_machine::machine::{Canon, GroupId};
@@ -129,7 +124,7 @@ use std::os::raw::c_int;
 
 /// **What a focusable row of either tab IS** — the identity the [`FormTable`] resolves a press, a
 /// focus move and a rebuild's landing by, never a position. The Audio tab's track rows, the two Plex
-/// Pass DSP toggles and the Subtitles tab's rows (root, Style page and pickers) share one alphabet
+/// Pass DSP toggles and the Subtitles tab's rows (the root, the language pages and the search) share one alphabet
 /// so one [`FormTable`] serves every page. The non-selectable footnotes under the DSP pair and under
 /// Style are inert slots ([`FormSection::note`]) and have no identity at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +148,7 @@ pub enum TrackRow {
     Sub(usize),
     /// The Timing row (hands off to the Timing capsule).
     Timing,
-    /// The Style drill-in on the Subtitles root ([`TrackPage::Style`]).
+    /// The Style row on the Subtitles root: opens Settings' subtitle style page ([`TrackOk::OpenStyle`]).
     Style,
     /// The Other languages drill-in on the Subtitles root ([`TrackPage::OtherLanguages`]).
     OpenOther,
@@ -162,11 +157,6 @@ pub enum TrackRow {
     /// ([`LangId`]) — so it stays that language when tracks leave, arrive or the offered subset
     /// changes; the id's slot only picks the row's focus key.
     OpenLang(LangId),
-    /// Style page: the drill-in to one field's picker ([`TrackPage::Picker`]); reads out the
-    /// field's current value.
-    OpenField(StyleField),
-    /// A picker page's choice: the field and the rung's index on that field's ladder.
-    Choice(StyleField, usize),
     /// The Search for subtitles drill-in on the Subtitles root ([`TrackPage::Search`]). Present only
     /// when the host offers a search ([`TrackMenuState::set_search`]).
     OpenSearch,
@@ -198,67 +188,10 @@ impl From<RowTarget> for TrackRow {
     }
 }
 
-/// One caption style field: the Style page lists one drill-in per field, and each opens a picker
-/// page of that field's ladder with the current rung checked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StyleField {
-    Size,
-    Position,
-    Color,
-}
-
-impl StyleField {
-    pub const ALL: [StyleField; 3] = [StyleField::Size, StyleField::Position, StyleField::Color];
-
-    fn ordinal(self) -> u32 {
-        self as u32
-    }
-
-    /// The field's name in the menu's accessibility ids ([`TrackRow::a11y_path`]).
-    fn a11y_name(self) -> &'static str {
-        match self {
-            Self::Size => "size",
-            Self::Position => "position",
-            Self::Color => "color",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        use plx_os::i18n::msg;
-        match self {
-            Self::Size => msg::widgets_tracks_style_size(),
-            Self::Position => msg::widgets_tracks_style_position(),
-            Self::Color => msg::widgets_tracks_color(),
-        }
-    }
-
-    /// How many rungs this field's ladder has.
-    fn rungs(self) -> usize {
-        match self {
-            Self::Size => SubtitleSize::LADDER.len(),
-            Self::Position => SubtitlePosition::LADDER.len(),
-            Self::Color => SubtitleTone::LADDER.len(),
-        }
-    }
-
-    /// The localized name of rung `i` of this field's ladder.
-    fn rung_label(self, i: usize) -> &'static str {
-        match self {
-            Self::Size => subtitle_size_label(SubtitleSize::from_index(i as u8)),
-            Self::Position => subtitle_position_label(SubtitlePosition::from_index(i as u8)),
-            Self::Color => subtitle_tone_label(SubtitleTone::from_index(i as u8)),
-        }
-    }
-}
-
 /// **A drill-in page of the Subtitles tab** — the form's `Dest`. The Subtitles root is the empty
 /// page stack, not a value of this type (`docs/player-submenus.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackPage {
-    /// Size, Position and Color, each a drill-in showing its current value.
-    Style,
-    /// One field's picker: a checked [`TrackRow::Choice`] per rung.
-    Picker(StyleField),
     /// One row per language the viewer has not marked as theirs, A-Z: a single-track language is a
     /// direct pick row, a multi-track one a drill-in to its [`Self::Language`] page.
     OtherLanguages,
@@ -275,8 +208,6 @@ impl TrackPage {
     /// A stable small number for the replay canon. Never reordered: recordings hash it.
     fn code(self) -> u32 {
         match self {
-            Self::Style => 1,
-            Self::Picker(field) => 0x10 + field.ordinal(),
             Self::OtherLanguages => 0x20,
             Self::Language(stream) => 0x2000_0000 | (stream as u32 & 0x00FF_FFFF),
             Self::Search => 0x30,
@@ -293,8 +224,6 @@ impl TrackPage {
 /// `0x000C_0000 +` a result, `0x000D_0000 +` a language choice.
 impl FormId for TrackRow {
     fn key(&self) -> RowKey {
-        // a picker's rungs: one 256-wide block per field (a ladder is a handful of rungs)
-        let rung = |f: StyleField, i: usize| 0x0007_0000 + f.ordinal() * 0x100 + (i as u32).min(0xFF);
         RowKey(match *self {
             TrackRow::Audio(i) => 0x0001_0000 + i as u32,
             TrackRow::Boost => 0x0002_0000,
@@ -304,8 +233,6 @@ impl FormId for TrackRow {
             TrackRow::Sub(i) => 0x0004_0000 + i as u32,
             TrackRow::Timing => 0x0005_0000,
             TrackRow::Style => 0x0005_0001,
-            TrackRow::OpenField(f) => 0x0006_0000 + f.ordinal(),
-            TrackRow::Choice(f, i) => rung(f, i),
             TrackRow::OpenOther => 0x0008_0000,
             TrackRow::OpenLang(lang) => 0x0009_0000 + (lang.slot as u32).min(0xFFFF),
             TrackRow::OpenSearch => 0x000A_0000,
@@ -334,8 +261,6 @@ impl TrackRow {
             | TrackRow::Style
             | TrackRow::OpenOther
             | TrackRow::OpenLang(_)
-            | TrackRow::OpenField(_)
-            | TrackRow::Choice(..)
             | TrackRow::OpenSearch
             | TrackRow::SearchLang
             | TrackRow::SearchRetry
@@ -347,8 +272,7 @@ impl TrackRow {
     /// what the row IS, and the index it already carries when it is one of a list (`audio.<i>`,
     /// `sub.<i>`, `hit.<i>`, `lang.<slot>`, `language.<i>`). A singleton is its word: `boost`,
     /// `loudness`, `off`, `forced`, `timing`, `style`, `other`, `search`, `search_language`, `retry`.
-    /// The Style page's drill-ins are `field.<size|position|color>` and a picker's rungs
-    /// `<field>.<rung>`. A page shows one of these sets at a time, so no two rows of a view share
+    /// A page shows one of these sets at a time, so no two rows of a view share
     /// an id. An exhaustive match, so a new row cannot compile without a name, as it cannot without
     /// a focus key ([`FormId::key`]).
     fn a11y_path(&self) -> A11yPath {
@@ -362,8 +286,6 @@ impl TrackRow {
             TrackRow::Sub(i) => path.name("sub").index(i),
             TrackRow::Timing => path.name("timing"),
             TrackRow::Style => path.name("style"),
-            TrackRow::OpenField(field) => path.name("field").name(field.a11y_name()),
-            TrackRow::Choice(field, i) => path.name(field.a11y_name()).index(i),
             TrackRow::OpenOther => path.name("other"),
             TrackRow::OpenLang(lang) => path.name("lang").index(lang.slot),
             TrackRow::OpenSearch => path.name("search"),
@@ -420,8 +342,8 @@ impl SubRenderer {
         }
     }
 
-    /// The note under the Style rows, when Size and Position cannot reach this renderer. A styled
-    /// subtitle says which of its colours the pick reaches: `takes_colour` is the media fact
+    /// The note under the Style row, when the style page's Size, Position and Font cannot reach this
+    /// renderer. A styled subtitle says which of its colours the pick reaches: `takes_colour` is the media fact
     /// (`plx_media::player::subtitle_takes_colour`), so its white text follows the pick or none of it does.
     fn note(self, takes_colour: bool) -> Option<&'static str> {
         use plx_os::i18n::msg;
@@ -446,8 +368,8 @@ struct SubSig {
     active: c_int,
     renderer: SubRenderer,
     /// Whether the Color pick's colours reach the active subtitle
-    /// (`plx_media::player::subtitle_takes_colour`): read once here, so the Color picker's dimmed rungs
-    /// follow it on a live poll (an ASS sidecar's header arrives after the pick).
+    /// (`plx_media::player::subtitle_takes_colour`): read once here, so the Style row's note
+    /// follows it on a live poll (an ASS sidecar's header arrives after the pick).
     takes_colour: bool,
     transcoding: bool,
     /// who draws the subtitle: what Timing and Style are gated and explained by
@@ -464,10 +386,10 @@ struct SubSig {
 }
 
 impl SubSig {
-    /// What a pushed Style page's availability was built from: the renderer (Size / Position reach
-    /// only text), whether the server draws the subtitle (Style is shown but locked), and whether
-    /// a transcode with no subtitle on omits it (the gate [`TrackMenuState::layout`] shows Style
-    /// by). A page is popped when this changes and refreshed in place otherwise.
+    /// What a pushed page's availability was built from: the renderer (it picks the Style row's
+    /// note), whether the server draws the subtitle (Style is shown but locked), and whether a
+    /// transcode with no subtitle on omits it (the gate [`TrackMenuState::layout`] shows Style by). A
+    /// page is popped when this changes and refreshed in place otherwise.
     fn page_availability(&self) -> (SubRenderer, bool, bool) {
         (self.renderer, self.server_burn().is_some(), self.transcoding && self.server_burn().is_none())
     }
@@ -534,21 +456,11 @@ pub struct TrackCore {
     /// eventual hand-off starts from what THIS panel showed, not from a commit the loop has not
     /// yet performed.
     offset_ms: i64,
-    /// The caption tone the Color rows read out and check — seeded from the player on open, same
-    /// reasoning as [`Self::offset_ms`]: what this panel last drew must not depend on the global
-    /// the loop has not yet written (`TrackCommit::SubtitleTone` is dispatched to the loop, not
-    /// applied inline by `on_ok`). The size and position below follow the same rule.
-    tone: SubtitleTone,
-    /// The caption size the Size rows read out and check.
-    size: SubtitleSize,
-    /// The caption position the Position rows read out and check.
-    position: SubtitlePosition,
     /// The renderer of the ACTIVE subtitle, captured when the root is (re)built — what the Style
-    /// page's Size and Position lock reads.
+    /// row's note reads.
     renderer: SubRenderer,
     /// Whether the Color pick's colours reach the ACTIVE subtitle, captured with [`Self::renderer`]
-    /// (the media fact `plx_media::player::subtitle_takes_colour`): the Color picker dims the rungs
-    /// that would not.
+    /// (the media fact `plx_media::player::subtitle_takes_colour`): which note the Style row carries.
     takes_colour: bool,
     /// What the Subtitles root was last built from; a live poll rebuilds when it moves.
     sub_sig: Option<SubSig>,
@@ -666,16 +578,6 @@ pub enum TrackCommit {
     /// written. Always an embedded track, never a sidecar: a forced track the client cannot demux is
     /// not matched.
     SubtitleForcedOnly { render_ordinal: c_int, stream_id: i64, lang: String, changed: bool },
-    /// The caption's tone. Not a track at all, but it is picked in this panel and it is the
-    /// loop that performs it (`player::set_subtitle_tone` saves through the one write door, `route::choose`),
-    /// like the two above.
-    SubtitleTone(SubtitleTone),
-    /// The caption's size, picked on the Style > Size page: the loop publishes it live and
-    /// persists it (`route::select_subtitle_size`).
-    SubtitleSize(SubtitleSize),
-    /// The caption's vertical position, picked on the Style > Position page
-    /// (`route::select_subtitle_position`).
-    SubtitlePosition(SubtitlePosition),
     /// The caption's timing offset in ms (`player::set_subtitle_offset`) — produced by the Timing
     /// capsule overlay (plan §4), not by this panel: the Timing ROW here only opens that capsule
     /// ([`TrackOk::OpenTiming`]). The variant stays here because `TrackCommit` is the one
@@ -690,9 +592,7 @@ pub enum TrackCommit {
 /// decision this panel can state but not perform, since it does not own the overlay stack.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrackOk {
-    /// Perform `commit`. `keep_open` is true for a Style pick (the viewer is watching the caption
-    /// change, so a run of picks needs no reopen-and-rewalk between them) and for the Audio
-    /// toggles; every track pick closes the panel.
+    /// Perform `commit`. `keep_open` is true for the Audio toggles; every track pick closes the panel.
     Commit { commit: TrackCommit, keep_open: bool },
     /// A Nav row opened a page ([`TrackMenuState::push`]): the panel stays, its rows replaced.
     Navigated,
@@ -702,8 +602,7 @@ pub enum TrackOk {
     /// Tracks panel and asks for `OverlayKind::Timing` in its place.
     OpenTiming,
     /// OK does nothing and must not close the panel either: the dim Timing row while subtitles are
-    /// Off, a locked Timing / Style row, a disabled Size / Position row, and a re-pick of the
-    /// rung that is already checked.
+    /// Off and a locked Timing / Style row.
     Inert,
     /// A subtitle-search command for the screen to send to the store. The panel stays open: a
     /// search or a download is watched, not fired and forgotten.
@@ -711,6 +610,10 @@ pub enum TrackOk {
     /// LEFT at a root, or RIGHT on a row that opens no page: a key the menu has no meaning for, which this panel
     /// spends on its tab switch ([`TrackMenuState::focus_tab`], the host's: it knows which key it was).
     Edge,
+    /// The Style row: open Settings' subtitle style page, where position, size, font and colour
+    /// are set over sample pictures (`screens::player::overlay` closes the panel, pauses and asks the
+    /// loop for the page).
+    OpenStyle,
 }
 
 impl Drop for TrackMenuState {
@@ -1043,16 +946,6 @@ impl TrackCore {
         }
     }
 
-    /// The rung of `field` the panel currently reads out and checks.
-    fn current_rung(&self, field: StyleField) -> usize {
-        let rung = match field {
-            StyleField::Size => self.size.index(),
-            StyleField::Position => self.position.index(),
-            StyleField::Color => self.tone.index(),
-        };
-        rung as usize
-    }
-
     /// The hits of the search on screen, or none.
     fn search_hits(&self) -> &[plx_data::subsearch::SubHit] {
         self.search.as_ref().map_or(&[], |s| s.hits.as_slice())
@@ -1209,71 +1102,6 @@ impl TrackCore {
         self.search.as_ref()
     }
 
-    /// The Style page: one drill-in per field, each reading out its current value. Under an image
-    /// or styled subtitle Size and Position are disabled (dim, focusable, inert) and one note names
-    /// why. Color stays pickable under every renderer: a gray tints any of them
-    /// (`player_hud::subtitle_tint`); Yellow reaches a synthesized text track and the pure-white
-    /// primaries of an authored ASS/SSA script (`plx_media::player::ass_ink`), never a picture. Where the
-    /// media fact `takes_colour` says it cannot reach, [`Self::picker_form`] disables the Yellow rung and
-    /// the note on this page says why.
-    fn style_form(&self) -> TrackForm {
-        let field_row = |field: StyleField| {
-            Row::new(field.label()).value(field.rung_label(self.current_rung(field)))
-        };
-        let reaches = self.renderer == SubRenderer::Text;
-        let mut sec = FormSection::new("")
-            .item(
-                TrackRow::OpenField(StyleField::Size),
-                RowKind::Nav(TrackPage::Picker(StyleField::Size)),
-                (),
-                field_row(StyleField::Size),
-            )
-            .disabled(!reaches)
-            .item(
-                TrackRow::OpenField(StyleField::Position),
-                RowKind::Nav(TrackPage::Picker(StyleField::Position)),
-                (),
-                field_row(StyleField::Position),
-            )
-            .disabled(!reaches)
-            .item(
-                TrackRow::OpenField(StyleField::Color),
-                RowKind::Nav(TrackPage::Picker(StyleField::Color)),
-                (),
-                field_row(StyleField::Color),
-            );
-        if let Some(note) = self.renderer.note(self.takes_colour) {
-            sec = sec.note(note);
-        }
-        Form::new().section(sec)
-    }
-
-    /// A picker page: one choice per rung of `field`'s ladder, the current one checked.
-    ///
-    /// The Color picker under a subtitle the pick's colours cannot reach (`takes_colour` is false: a
-    /// picture, or an ASS/SSA script with no pure-white style) shows those rungs DISABLED (the shared
-    /// disabled-row state: dim, focusable, inert) with the reason as the page's note. The grays stay live
-    /// (they tint any renderer), and the stored pick stays the checked rung and the saved preference: the
-    /// page says the pick does not reach this subtitle, it never rewrites it.
-    fn picker_form(&self, field: StyleField) -> TrackForm {
-        let current = TrackRow::Choice(field, self.current_rung(field));
-        let unreachable = |rung: usize| {
-            field == StyleField::Color
-                && !self.takes_colour
-                && SubtitleTone::from_index(rung as u8).text_rgb8().is_some()
-        };
-        let mut sec = (0..field.rungs()).fold(FormSection::new(""), |sec, rung| {
-            sec.choice(TrackRow::Choice(field, rung), (), Row::new(field.rung_label(rung)), |id| *id == current)
-                .disabled(unreachable(rung))
-        });
-        if field == StyleField::Color && !self.takes_colour {
-            if let Some(note) = self.renderer.note(false) {
-                sec = sec.note(note);
-            }
-        }
-        Form::new().section(sec)
-    }
-
     /// The plain-language reason a `Disabled` pair is drawn dim (owner direction, 2026-09-29): every
     /// gate but "no Plex Pass" now says why instead of vanishing.
     fn enh_reason_text(reason: plx_media::route::DisabledReason) -> String {
@@ -1342,7 +1170,7 @@ impl TrackCore {
     /// Build the Subtitles root from the CURRENT state — the one place the model
     /// (`metadata::sub_layout::sub_sections`) is asked, so what a row IS can never disagree with
     /// what was drawn. Also stores the [`SubSig`] and renderer the root is built from, for the
-    /// poll and the Style page's locks.
+    /// poll and the Style row's note.
     fn layout(&mut self, ps: &plx_media::route::PlaybackSession, meta: metadata::MetadataView<'_>) -> TrackPageOf {
         // M7 follow-up: while the live route is actually burning a subtitle in, Timing and Style
         // stay drawn (dim, with a reason) instead of being omitted the way an ordinary
@@ -1387,7 +1215,12 @@ impl TrackCore {
         let show_timing = !plx_media::route::is_transcoding(ps)
             || presenter != plx_media::route::SubtitlePresenter::None;
         let model = self.sub_model(ps, meta, show_timing);
-        let route = SubtitleRoute { offset_ms: self.offset_ms, burn, memory_note: plx_media::route::cur_memory_note(ps) };
+        let route = SubtitleRoute {
+            offset_ms: self.offset_ms,
+            burn,
+            memory_note: plx_media::route::cur_memory_note(ps),
+            style_note: self.renderer.note(self.takes_colour),
+        };
         let mut page = track_rows::subtitles_page(&self.cx(forced), &model, Some(&route));
         if self.search.is_some() {
             // offered on direct play AND during a transcode: a downloaded sidecar is drawn by the
@@ -1456,23 +1289,19 @@ impl TrackMenuState {
         yours: Vec<String>,
         offer_search: bool,
     ) -> Self {
-        Self::new_with_preferences(ps, meta, tab, yours, offer_search,
-            plx_plex::plex::session::SubtitleSize::Medium, plx_plex::plex::session::SubtitlePosition::Low,
-            crate::player_hud::classic::ctrl_row_hit_rect())
+        Self::new_with_anchor(ps, meta, tab, yours, offer_search, crate::player_hud::classic::ctrl_row_hit_rect())
     }
 
-    /// [`Self::new_with`] with the caption preferences the Style page reads out, and the rect `anchor` of the control
+    /// [`Self::new_with`] with the rect `anchor` of the control
     /// (widened to the end of its segment) the menu hangs from, as the player screen hands it over: the openers of one
     /// segment share the panel's edge. The anchor is the host's for the menu's whole life ([`Host::Video`]); the plain
     /// opens hang from the HUD's own control row, whose right edge is `CTRL_RIGHT`.
-    pub fn new_with_preferences(
+    pub fn new_with_anchor(
         ps: &plx_media::route::PlaybackSession,
         meta: metadata::MetadataView<'_>,
         tab: c_int,
         yours: Vec<String>,
         offer_search: bool,
-        size: plx_plex::plex::session::SubtitleSize,
-        position: plx_plex::plex::session::SubtitlePosition,
         anchor: Rect,
     ) -> Self {
         let core = TrackCore {
@@ -1482,9 +1311,6 @@ impl TrackMenuState {
             forced_only: false,
             forced_lang: String::new(),
             offset_ms: plx_media::player::subtitle_offset_ms(),
-            tone: plx_media::player::subtitle_tone(),
-            size,
-            position,
             renderer: SubRenderer::Text,
             takes_colour: true,
             sub_sig: None,
@@ -1525,7 +1351,7 @@ impl TrackMenuState {
     /// **The replay canon** of this panel: the tab, the page path (each pushed page and the row
     /// that opened it) and the selected row's [`RowKey`] — not its index, which moves when a row
     /// is added above it. `screens::player::overlay` writes this in place of the bare row index, so
-    /// a replay tells Subtitles from Audio, the root from a Style page, and two return stacks
+    /// a replay tells Subtitles from Audio, the root from a pushed page, and two return stacks
     /// apart.
     pub fn canon(&self, c: &mut Canon) {
         c.u32(self.tab as u32);
@@ -1602,8 +1428,8 @@ impl TrackMenuState {
     /// subtitle effect. On the root that is a refresh in place. ON A SUB-PAGE the page is refreshed in
     /// place too (focus kept by id) and popped to the root only when its availability no longer
     /// holds ([`SubSig::page_availability`]: the renderer, or whether Style is shown / locked), so a
-    /// Style page never outlives the renderer or the lock its Size and Position rows were built for
-    /// while a track list or enhancement change it does not read leaves it alone.
+    /// page never outlives the root it was opened from, while a track list or enhancement change it
+    /// does not read leaves it alone.
     fn poll_subtitle_state(&mut self, ps: &plx_media::route::PlaybackSession, meta: metadata::MetadataView<'_>) {
         let live_sub = TrackCore::derive_active_sub(ps, meta);
         let live_forced = TrackCore::derive_forced_only(ps);
@@ -1631,14 +1457,14 @@ impl TrackMenuState {
             self.sub_sig.as_ref().is_some_and(|built| built.page_availability() != sig.page_availability());
         if availability_moved || !self.pages_hold() {
             // The page was opened on a root that no longer holds (the renderer changed under
-            // Size/Position, a burn landed or left, the language it lists left the offered list):
+            // the Style row's note, a burn landed or left, the language it lists left the offered list):
             // pop to the root with no slide, restoring the opener and scroll the stack saved at its first push (a
             // refresh that can build no page above the root, [`Event::Refresh`])
             self.step_full(ps, meta, Event::Refresh { keep: None }, RootCtx { drop_pages: true, ..RootCtx::default() });
         } else {
             // The page still holds: remember what the root is now built from (the pop back
-            // rebuilds it) and refresh this page in place, focus kept by id. The media fact the Color
-            // rungs are dimmed by (an ASS header arriving after the page opened) moves without
+            // rebuilds it) and refresh this page in place, focus kept by id. The media fact the Style
+            // row's note follows (an ASS header arriving after the page opened) moves without
             // changing the page's availability, so it is taken here.
             self.takes_colour = sig.takes_colour;
             self.sub_sig = Some(sig);
@@ -1660,7 +1486,6 @@ impl TrackMenuState {
         self.menu.pages().all(|saved| match saved.page {
             TrackPage::OtherLanguages => !self.other.is_empty(),
             TrackPage::Language(stream) => self.other_lang(stream).is_some(),
-            TrackPage::Style | TrackPage::Picker(_) => true,
             // its listing is the search's, not the item's: the download's own stream landing must
             // not pop the page the viewer is watching it on
             TrackPage::Search | TrackPage::SearchLanguage => self.search.is_some(),
@@ -1730,8 +1555,7 @@ impl TrackMenuState {
     }
 
     /// OK on the row `key`. The row is read back by its [`TrackRow`] (never by position), and a row the form declared
-    /// DISABLED (the dim Timing/Style under a live burn, a Size/Position row the renderer cannot reach) is inert at the
-    /// form layer.
+    /// DISABLED (the dim Timing/Style under a live burn) is inert at the form layer.
     fn ok(&mut self, key: u32, ps: &plx_media::route::PlaybackSession, meta: metadata::MetadataView<'_>) -> TrackOk {
         let tab = self.tab;
         let cursor = Some(key);
@@ -1797,15 +1621,14 @@ impl TrackMenuState {
         match self.step_pages(Event::Ok(key)) {
             // M7 follow-up: while the live route is actually burning a subtitle into the picture,
             // Timing and Style are declared disabled (`Self::layout`) — the text is already in
-            // the pixels — and so are Size/Position under an image or styled subtitle: OK on any
-            // of them is a no-op, and so is OK on a row with no action.
+            // the pixels: OK on either is a no-op, and so is OK on a row with no action.
             Out::Stay | Out::Dismiss | Out::Edge => return TrackOk::Inert,
             // a Nav row opened its page
             Out::Moved => return TrackOk::Navigated,
             Out::Picked(()) => {}
         }
         match id {
-            TrackRow::Choice(field, rung) => self.pick_style(field, rung),
+            TrackRow::Style => TrackOk::OpenStyle,
             // Read LIVE, not from the form: a pick in this same open (`active_sub` written below,
             // no rebuild) must make the next OK on Timing open the capsule.
             TrackRow::Timing if self.active_sub >= 0 => TrackOk::OpenTiming,
@@ -1818,43 +1641,6 @@ impl TrackMenuState {
             TrackRow::LangChoice(i) => self.pick_search_language(i),
             _ => TrackOk::Inert,
         }
-    }
-
-    /// A Style picker's pick: the field's new rung, committed live, the panel and page staying so a
-    /// run of picks is felt at once. The page's checkmark moves by refreshing it in place (scroll
-    /// and focus kept). The already-checked rung is inert: nothing changes, nothing is written.
-    fn pick_style(&mut self, field: StyleField, rung: usize) -> TrackOk {
-        let commit = match field {
-            StyleField::Size => {
-                let size = SubtitleSize::from_index(rung as u8);
-                if size == self.size {
-                    return TrackOk::Inert;
-                }
-                self.size = size;
-                TrackCommit::SubtitleSize(size)
-            }
-            StyleField::Position => {
-                let position = SubtitlePosition::from_index(rung as u8);
-                if position == self.position {
-                    return TrackOk::Inert;
-                }
-                self.position = position;
-                TrackCommit::SubtitlePosition(position)
-            }
-            StyleField::Color => {
-                let tone = SubtitleTone::from_index(rung as u8);
-                if tone == self.tone {
-                    return TrackOk::Inert;
-                }
-                self.tone = tone;
-                TrackCommit::SubtitleTone(tone)
-            }
-        };
-        // the page's checkmark moves: refreshed in place, scroll and focus kept
-        if self.menu.top().is_some() {
-            self.step_pages(Event::Refresh { keep: None });
-        }
-        TrackOk::Commit { commit, keep_open: true }
     }
 
     /// OK on a language: back to the Search page, searching in it. The panel's copy of the search
@@ -2133,19 +1919,13 @@ struct RootCtx {
 impl TrackCore {
     /// **A pushed page**, from the panel's own read-outs: its rows, its title band and where focus opens
     /// ([`plx_ui::menu::Page`]; the page builder of the one menu component). Other languages and a language page
-    /// are [`crate::track_rows`]'s (the same pages Detail shows); Style, its pickers and the search are this
-    /// menu's own.
+    /// are [`crate::track_rows`]'s (the same pages Detail shows); the search is this menu's own.
     fn build_page(&self, page: TrackPage) -> TrackPageOf {
         use plx_os::i18n::msg;
         let cx = self.cx(self.mode_readout());
         match page {
             TrackPage::OtherLanguages => track_rows::other_languages_page(&cx, &self.other),
             TrackPage::Language(stream) => track_rows::language_page(&cx, &self.other, stream),
-            TrackPage::Style => {
-                Page::new(self.style_form(), msg::widgets_tracks_style()).initial(Some(TrackRow::OpenField(StyleField::Size)))
-            }
-            TrackPage::Picker(field) => Page::new(self.picker_form(field), field.label())
-                .initial(Some(TrackRow::Choice(field, self.current_rung(field)))),
             TrackPage::Search => Page::new(self.search_form(), msg::widgets_tracks_search_open()).initial(Some(
                 if self.search_hits().is_empty() { TrackRow::SearchLang } else { TrackRow::SearchHit(0) },
             )),
@@ -2173,7 +1953,7 @@ impl TrackCore {
 }
 
 /// **The Tracks menu's card over the video plane**: flat, hung from the control row by the player's placement, at the
-/// player's dim weight. The anchor is the rect the host names, the segment's ([`TrackMenuState::new_with_preferences`]).
+/// player's dim weight. The anchor is the rect the host names, the segment's ([`TrackMenuState::new_with_anchor`]).
 fn host(anchor: Rect) -> Host {
     Host::Video {
         anchor: [anchor.x, anchor.y, anchor.w, anchor.h].map(f32::to_bits),
@@ -2247,26 +2027,25 @@ pub fn subtitle_tone_label(tone: SubtitleTone) -> &'static str {
     }
 }
 
-/// The localized name of a caption size rung — the one place both the player's Style pages and
-/// Settings' Playback read it.
-pub fn subtitle_size_label(size: SubtitleSize) -> &'static str {
-    use plx_os::i18n::msg;
-    match size {
-        SubtitleSize::Small => msg::settings_playback_subtitle_size_small(),
-        SubtitleSize::Medium => msg::settings_playback_subtitle_size_medium(),
-        SubtitleSize::Large => msg::settings_playback_subtitle_size_large(),
-        SubtitleSize::ExtraLarge => msg::settings_playback_subtitle_size_extra_large(),
-        SubtitleSize::Huge => msg::settings_playback_subtitle_size_huge(),
-    }
+/// A caption size as the style page prints it: "115 %" of the Medium face.
+pub fn subtitle_percent_label(size: SubtitleSize) -> String {
+    format!("{} %", size.percent())
 }
 
-/// The localized name of a caption position rung, shared like [`subtitle_size_label`].
-pub fn subtitle_position_label(position: SubtitlePosition) -> &'static str {
+/// A caption position as the style page prints it: "180 px", the gap above the picture's bottom edge.
+pub fn subtitle_gap_label(position: SubtitlePosition) -> String {
+    format!("{} px", position.gap_px())
+}
+
+/// The name of a subtitle typeface, shared like [`subtitle_tone_label`].
+pub fn subtitle_font_label(font: SubtitleFont) -> &'static str {
     use plx_os::i18n::msg;
-    match position {
-        SubtitlePosition::Low => msg::settings_playback_subtitle_position_low(),
-        SubtitlePosition::Middle => msg::settings_playback_subtitle_position_middle(),
-        SubtitlePosition::High => msg::settings_playback_subtitle_position_high(),
+    match font {
+        SubtitleFont::Inter => msg::settings_subtitle_style_font_inter(),
+        SubtitleFont::LgDisplay => msg::settings_subtitle_style_font_lg_display(),
+        SubtitleFont::Atkinson => msg::settings_subtitle_style_font_atkinson(),
+        SubtitleFont::OpenSans => msg::settings_subtitle_style_font_open_sans(),
+        SubtitleFont::Arimo => msg::settings_subtitle_style_font_arimo(),
     }
 }
 
@@ -2361,7 +2140,7 @@ mod tests {
             audio: None,
             sub: if active_sub < 0 { SubState::Off } else { SubState::Track(active_sub as usize) },
         };
-        let route = SubtitleRoute { offset_ms, burn: None, memory_note: false };
+        let route = SubtitleRoute { offset_ms, burn: None, memory_note: false, style_note: None };
         built.set(track_rows::subtitles_page(&cx, &model, Some(&route)).form, None);
         let ids = (0..built.table.n_rows() as usize).map(|i| built.id_at(i).copied()).collect();
         (std::mem::take(&mut built.table.sections), ids)
@@ -2786,19 +2565,10 @@ mod tests {
             "the sidecar is now the active subtitle, so Timing is no longer inert"
         );
 
-        // Style -> Color -> the second tone: a Nav row pushes, a choice commits and the panel stays
+        // Style opens Settings' subtitle style page: nothing is pushed in the panel
         menu.focus_row(5);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated, "Size is first and live for a text subtitle");
-        assert_eq!(menu.page_path(), [TrackPage::Style, TrackPage::Picker(StyleField::Size)]);
-        assert!(menu.pop(&ps, store.view()));
-        menu.focus_key(TrackRow::OpenField(StyleField::Color).key().0);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
-        menu.focus_key(TrackRow::Choice(StyleField::Color, 1).key().0);
-        assert_eq!(
-            menu.on_ok(store.view()),
-            TrackOk::Commit { commit: TrackCommit::SubtitleTone(SubtitleTone::LADDER[1]), keep_open: true }
-        );
+        assert_eq!(menu.on_ok(store.view()), TrackOk::OpenStyle);
+        assert!(menu.page_path().is_empty());
     }
 
     // ---- track_menu: Timing returns OpenTiming, and is inert while Off ------------------------
@@ -5199,9 +4969,6 @@ mod focus_tests {
             forced_only: false,
             forced_lang: String::new(),
             offset_ms: 0,
-            tone: SubtitleTone::White,
-            size: SubtitleSize::Medium,
-            position: SubtitlePosition::Low,
             renderer: SubRenderer::Text,
             takes_colour: true,
             sub_sig: None,
@@ -5245,12 +5012,11 @@ mod focus_tests {
     }
 
     /// **Every kind of row has a name of its own**: the root's Off, Forced only and tracks, the
-    /// DSP switches, the Style page's drill-ins and a picker's rungs, the language pages and the
-    /// search rows. One page holding one of each conforms, so no two share an id.
+    /// DSP switches, the Style button, the language pages and the search rows. One page holding one of each conforms, so no two share an id.
     #[test]
     fn every_kind_of_row_has_a_unique_name() {
         use plx_data::metadata::sub_layout::LangId;
-        let nav = || RowKind::Nav(TrackPage::Style);
+        let nav = || RowKind::Nav(TrackPage::OtherLanguages);
         let rows: Vec<(TrackRow, RowKind<TrackPage>, &str, Role)> = vec![
             (TrackRow::Audio(0), RowKind::Choice, "audio.0", Role::Row),
             (TrackRow::Audio(1), RowKind::Choice, "audio.1", Role::Row),
@@ -5261,15 +5027,9 @@ mod focus_tests {
             (TrackRow::Sub(0), RowKind::Choice, "sub.0", Role::Row),
             (TrackRow::Sub(2), RowKind::Choice, "sub.2", Role::Row),
             (TrackRow::Timing, nav(), "timing", Role::Row),
-            (TrackRow::Style, nav(), "style", Role::Row),
+            (TrackRow::Style, RowKind::Button, "style", Role::Button),
             (TrackRow::OpenOther, nav(), "other", Role::Row),
             (TrackRow::OpenLang(LangId { stream: 7, slot: 1 }), nav(), "lang.1", Role::Row),
-            (TrackRow::OpenField(StyleField::Size), nav(), "field.size", Role::Row),
-            (TrackRow::OpenField(StyleField::Position), nav(), "field.position", Role::Row),
-            (TrackRow::OpenField(StyleField::Color), nav(), "field.color", Role::Row),
-            (TrackRow::Choice(StyleField::Size, 0), RowKind::Choice, "size.0", Role::Row),
-            (TrackRow::Choice(StyleField::Position, 1), RowKind::Choice, "position.1", Role::Row),
-            (TrackRow::Choice(StyleField::Color, 3), RowKind::Choice, "color.3", Role::Row),
             (TrackRow::OpenSearch, nav(), "search", Role::Row),
             (TrackRow::SearchLang, nav(), "search_language", Role::Row),
             (TrackRow::SearchRetry, RowKind::Button, "retry", Role::Button),
@@ -5476,10 +5236,6 @@ mod keyed_form_tests {
     #[test]
     fn keys_are_distinct_across_both_tabs_and_below_the_ceiling() {
         let mut ids = vec![TrackRow::SubOff, TrackRow::Timing, TrackRow::Style, TrackRow::Boost, TrackRow::Loudness];
-        for field in StyleField::ALL {
-            ids.push(TrackRow::OpenField(field));
-            ids.extend((0..field.rungs()).map(|i| TrackRow::Choice(field, i)));
-        }
         ids.extend((0..40).flat_map(|i| [TrackRow::Sub(i), TrackRow::Audio(i)]));
         let keys: Vec<u32> = ids.iter().map(|i| i.key().0).collect();
         for (n, a) in keys.iter().enumerate() {
@@ -5599,10 +5355,9 @@ mod keyed_form_tests {
 }
 
 #[cfg(test)]
-mod style_page_tests {
+mod style_row_tests {
     use super::tests::{store_with, stream};
     use super::*;
-    use plx_ui::page_stack;
     use plx_ui::theme;
     use plx_media::route::{enhancement_test_session, reset_player_control_for_test, EnhTestFixture, SubtitleEffect};
 
@@ -5654,162 +5409,24 @@ mod style_page_tests {
         menu.menu.form().table.sections.iter().flat_map(|s| &s.rows).nth(i).unwrap()
     }
 
-    /// OK on Style pushes the Style page, focus on Size by id; OK on Size pushes its picker with
-    /// the checked rung focused; LEFT pops each back onto the row that opened it.
-    #[test]
-    fn push_lands_on_an_explicit_id_and_pop_restores_the_opener() {
-        let _g = plx_base::testlock::serial();
-        let (mut menu, ps, store) = open_text();
-        focus_id(&mut menu, TrackRow::Style);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
-        assert_eq!(menu.page_path(), [TrackPage::Style]);
-        assert_eq!(menu.selected_id(), Some(TrackRow::OpenField(StyleField::Size)));
-        assert_eq!(menu.menu.form().table.title(), Some(plx_os::i18n::msg::widgets_tracks_style()));
-
-        focus_id(&mut menu, TrackRow::OpenField(StyleField::Position));
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
-        assert_eq!(menu.page_path(), [TrackPage::Style, TrackPage::Picker(StyleField::Position)]);
-        assert_eq!(
-            menu.selected_id(),
-            Some(TrackRow::Choice(StyleField::Position, menu.position.index() as usize)),
-            "a picker opens on its checked rung"
-        );
-
-        menu.on_left(&ps, store.view());
-        assert_eq!(menu.page_path(), [TrackPage::Style]);
-        assert_eq!(menu.selected_id(), Some(TrackRow::OpenField(StyleField::Position)), "the opener, by id");
-        menu.on_left(&ps, store.view());
-        assert!(menu.page_path().is_empty());
-        assert_eq!(menu.selected_id(), Some(TrackRow::Style));
-        assert_eq!(menu.menu.form().table.title(), None, "the root has no title band");
-        teardown(&ps);
+    /// The notes on the page showing, top to bottom.
+    fn notes(menu: &TrackMenuState) -> Vec<String> {
+        menu.menu.form().table.sections.iter().flat_map(|s| &s.rows).filter(|r| r.is_note()).map(|r| r.label.to_string()).collect()
     }
 
-    /// RIGHT on a Nav row enters the page exactly as OK does; RIGHT off one is the tab switch.
+    /// **Style is a button, not a drill-in**: OK on it asks the host for Settings' subtitle style page and
+    /// pushes nothing; RIGHT on it is the edge (no page to enter).
     #[test]
-    fn right_on_a_nav_row_pushes_and_left_at_the_root_switches_tab() {
+    fn the_style_row_hands_the_viewer_to_the_settings_page() {
         let _g = plx_base::testlock::serial();
         let (mut menu, ps, store) = open_text();
         focus_id(&mut menu, TrackRow::Style);
+        assert_eq!(menu.on_ok(store.view()), TrackOk::OpenStyle);
+        assert!(menu.page_path().is_empty(), "nothing is pushed in the panel");
         menu.on_right(&ps, store.view());
-        assert_eq!(menu.page_path(), [TrackPage::Style]);
-        assert!(!menu.pop(&ps, store.view()) || menu.page_path().is_empty());
-        assert!(!menu.pop(&ps, store.view()), "BACK at the root pops nothing: the caller dismisses");
-        menu.on_left(&ps, store.view());
-        assert_eq!(menu.tab, 0, "LEFT at the root is still the tab switch");
-        teardown(&ps);
-    }
-
-    /// A pop reinstates the scroll the page was left at, not the top.
-    #[test]
-    fn pop_restores_the_scroll_the_root_was_left_at() {
-        let _g = plx_base::testlock::serial();
-        let (ps, _sid) = enhancement_test_session(EnhTestFixture {
-            remux: None,
-            subtitle_effect: SubtitleEffect::Sidecar,
-            ..Default::default()
-        });
-        let subs: Vec<_> = (0..40).map(|i| stream(999 + i, i, "English", "eng", &format!("Track {i}"))).collect();
-        let store = store_with(subs);
-        let mut menu = TrackMenuState::new(&ps, store.view(), 1, vec!["eng".to_string()]);
-        focus_id(&mut menu, TrackRow::Style);
-        for _ in 0..240 {
-            menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, store.view());
-        }
-        let left_at = menu.menu.form().table.scroll_pos();
-        assert!(left_at > 0.0, "the premise: 40 tracks push Style below the fold ({left_at})");
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
-        assert!(menu.menu.form().table.scroll_pos() < left_at, "a page starts at its top");
-        assert!(menu.pop(&ps, store.view()));
-        assert_eq!(menu.menu.form().table.scroll_pos(), left_at);
+        assert!(menu.page_path().is_empty(), "RIGHT enters no page either");
         assert_eq!(menu.selected_id(), Some(TrackRow::Style));
         teardown(&ps);
-    }
-
-    /// Picking a rung commits it live, keeps the panel and page open and moves the checkmark; the
-    /// already-checked rung is inert.
-    #[test]
-    fn a_picker_pick_commits_live_and_moves_the_checkmark() {
-        let _g = plx_base::testlock::serial();
-        let (mut menu, ps, store) = open_text();
-        focus_id(&mut menu, TrackRow::Style);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated, "Size");
-        let current = menu.current_rung(StyleField::Size);
-        assert!(row_of(&menu, TrackRow::Choice(StyleField::Size, current)).checked);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Inert, "the focused rung is the checked one");
-
-        let other = (current + 1) % StyleField::Size.rungs();
-        focus_id(&mut menu, TrackRow::Choice(StyleField::Size, other));
-        assert_eq!(
-            menu.on_ok(store.view()),
-            TrackOk::Commit {
-                commit: TrackCommit::SubtitleSize(SubtitleSize::from_index(other as u8)),
-                keep_open: true
-            }
-        );
-        assert_eq!(menu.page_path().len(), 2, "the page stays");
-        assert!(row_of(&menu, TrackRow::Choice(StyleField::Size, other)).checked);
-        assert!(!row_of(&menu, TrackRow::Choice(StyleField::Size, current)).checked);
-        teardown(&ps);
-    }
-
-    /// The Style page reads the current value of each field on its Nav row.
-    #[test]
-    fn the_style_page_shows_each_fields_current_value() {
-        let _g = plx_base::testlock::serial();
-        let (mut menu, ps, store) = open_text();
-        focus_id(&mut menu, TrackRow::Style);
-        menu.on_ok(store.view());
-        for field in StyleField::ALL {
-            let row = row_of(&menu, TrackRow::OpenField(field));
-            assert_eq!(row.label, field.label());
-            assert_eq!(row.value.as_deref(), Some(field.rung_label(menu.current_rung(field))));
-        }
-        teardown(&ps);
-    }
-
-    /// Locks per renderer kind: plain text leaves all three live; an image subtitle dims Size and
-    /// Position with the image note; ASS dims them with its own; Color stays live in every case,
-    /// and a dimmed row is inert for OK.
-    #[test]
-    fn size_and_position_lock_by_renderer_kind_and_color_never_does() {
-        let _g = plx_base::testlock::serial();
-        for (codec, renderer, note) in [
-            ("srt", SubRenderer::Text, None),
-            ("pgs", SubRenderer::Image, Some(plx_os::i18n::msg::widgets_tracks_style_image_note())),
-            ("ass", SubRenderer::Styled, Some(plx_os::i18n::msg::widgets_tracks_style_styled_note())),
-        ] {
-            let (mut menu, ps, store) = open_with(codec, SubtitleEffect::Sidecar);
-            assert_eq!(menu.renderer, renderer, "{codec}");
-            focus_id(&mut menu, TrackRow::Style);
-            assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated, "{codec}: Style itself is live");
-            let locked = renderer != SubRenderer::Text;
-            for field in [StyleField::Size, StyleField::Position] {
-                assert_eq!(row_of(&menu, TrackRow::OpenField(field)).disabled, locked, "{codec} {field:?}");
-            }
-            assert!(!row_of(&menu, TrackRow::OpenField(StyleField::Color)).disabled, "{codec}: Color stays live");
-            let notes: Vec<_> = menu
-                .menu
-                .form()
-                .table
-                .sections
-                .iter()
-                .flat_map(|s| &s.rows)
-                .filter(|r| r.is_note())
-                .map(|r| r.label.to_string())
-                .collect();
-            assert_eq!(notes, note.map(|n| n.to_string()).into_iter().collect::<Vec<_>>(), "{codec}");
-            if locked {
-                focus_id(&mut menu, TrackRow::OpenField(StyleField::Size));
-                assert_eq!(menu.on_ok(store.view()), TrackOk::Inert, "{codec}: a dim Size row opens nothing");
-                menu.on_right(&ps, store.view());
-                assert_eq!(menu.page_path(), [TrackPage::Style], "{codec}: RIGHT is inert on it too");
-            }
-            focus_id(&mut menu, TrackRow::OpenField(StyleField::Color));
-            assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated, "{codec}: Color opens its picker");
-            teardown(&ps);
-        }
     }
 
     /// Style follows Timing's availability: a transcode with no subtitle selected omits both, a
@@ -5831,18 +5448,16 @@ mod style_page_tests {
         teardown(&ps);
     }
 
-    /// **A Color rung the active subtitle cannot take is dimmed with its reason, never unchecked.**
-    /// The one media fact (`player::subtitle_takes_colour`, which reads the session: the readout holds the
-    /// header's half) decides: plain text and an ASS/SSA track with a
-    /// pure-white-primary style take Yellow; an ASS track with none and a picture subtitle do not. Then
-    /// the Yellow rung is a disabled row (focusable, inert), the grays stay live (they tint any
-    /// renderer), the Style page's note and the picker's own note say why, and a stored Yellow pick stays
-    /// the checked rung and the saved preference. No subtitle registry is touched: the fact is a value
-    /// of the session.
+    /// **The Style row says what the style cannot reach on the subtitle on screen.** The one media fact
+    /// (`player::subtitle_takes_colour`, a value of the session) and the renderer pick the note: plain text
+    /// takes every pick and carries none; a picture keeps its look (gray only dims); an ASS/SSA script with a
+    /// pure-white style keeps its layout and its white follows the colour; one with none keeps its colours too.
+    /// The row itself stays live under every renderer: the gray choices reach them all.
     #[test]
-    fn a_color_the_active_subtitle_cannot_take_is_dimmed_with_its_reason_and_the_stored_pick_stays() {
+    fn the_style_row_notes_what_the_renderer_keeps() {
         use plx_os::i18n::msg;
         let _g = plx_base::testlock::serial();
+        let all = [msg::widgets_tracks_style_image_note(), msg::widgets_tracks_style_styled_note(), msg::widgets_tracks_style_fixed_note()];
         let cases: [(&str, Option<bool>, bool, Option<&str>); 4] = [
             ("srt", None, true, None),
             ("ass", Some(true), true, Some(msg::widgets_tracks_style_styled_note())),
@@ -5850,242 +5465,75 @@ mod style_page_tests {
             ("pgs", None, false, Some(msg::widgets_tracks_style_image_note())),
         ];
         for (codec, white_style, takes, note) in cases {
-            plx_media::player::restore_subtitle_tone(SubtitleTone::Yellow);
-            let (mut menu, ps, store) = open_with_ink(codec, SubtitleEffect::Sidecar, white_style);
+            let (menu, ps, _store) = open_with_ink(codec, SubtitleEffect::Sidecar, white_style);
             let at = format!("{codec} white_style={white_style:?}");
             assert_eq!(menu.takes_colour, takes, "{at}: the menu reads the media fact");
-            let notes = |menu: &TrackMenuState| -> Vec<String> {
-                menu.menu.form().table.sections.iter().flat_map(|s| &s.rows).filter(|r| r.is_note()).map(|r| r.label.to_string()).collect()
-            };
-            focus_id(&mut menu, TrackRow::Style);
-            menu.on_ok(store.view());
-            assert_eq!(notes(&menu), note.map(str::to_string).into_iter().collect::<Vec<_>>(), "{at}: the Style page's note");
-            focus_id(&mut menu, TrackRow::OpenField(StyleField::Color));
-            menu.on_ok(store.view());
-            assert_eq!(menu.page_path(), [TrackPage::Style, TrackPage::Picker(StyleField::Color)], "{at}");
-            assert_eq!(notes(&menu), if takes { vec![] } else { note.map(str::to_string).into_iter().collect() }, "{at}: the picker says why");
-            for rung in 0..SubtitleTone::LADDER.len() {
-                let tone = SubtitleTone::from_index(rung as u8);
-                let row = row_of(&menu, TrackRow::Choice(StyleField::Color, rung));
-                let reaches = takes || tone.text_rgb8().is_none();
-                assert_eq!(row.disabled, !reaches, "{at}: {tone:?}");
-                assert_eq!(row.checked, tone == SubtitleTone::Yellow, "{at}: {tone:?} stays the checked rung when it is the pick");
-            }
-            if !takes {
-                focus_id(&mut menu, TrackRow::Choice(StyleField::Color, SubtitleTone::Yellow.index() as usize));
-                assert_eq!(menu.on_ok(store.view()), TrackOk::Inert, "{at}: the dimmed rung opens nothing");
-                assert_eq!(plx_media::player::subtitle_tone(), SubtitleTone::Yellow, "{at}: the saved pick is untouched");
-            }
-            focus_id(&mut menu, TrackRow::Choice(StyleField::Color, SubtitleTone::Silver.index() as usize));
-            assert_ne!(menu.on_ok(store.view()), TrackOk::Inert, "{at}: a gray tints every renderer and stays pickable");
-            plx_media::player::restore_subtitle_tone(SubtitleTone::White);
+            assert!(!row_of(&menu, TrackRow::Style).disabled, "{at}: Style stays live");
+            let style_notes: Vec<String> = notes(&menu).into_iter().filter(|n| all.contains(&n.as_str())).collect();
+            assert_eq!(style_notes, note.map(str::to_string).into_iter().collect::<Vec<_>>(), "{at}");
             teardown(&ps);
         }
     }
 
-    /// **The dimmed rungs follow the fact live**: an ASS track's header is known only once the demuxer (or
-    /// the sidecar fetch) has delivered it, so the Color picker opened before that refreshes IN PLACE
-    /// (same page, same focused rung) when the fact arrives in the session's readout, rather than staying
-    /// optimistic.
+    /// **The note follows the fact live**: an ASS track's header is known only once the demuxer (or the sidecar
+    /// fetch) has delivered it, so the root built before that is refreshed IN PLACE (focus kept) when the fact
+    /// arrives in the session's readout.
     #[test]
-    fn the_color_picker_dims_its_rungs_when_the_headers_fact_arrives_after_it_opened() {
+    fn the_style_note_follows_the_headers_fact_when_it_arrives() {
+        use plx_os::i18n::msg;
         let _g = plx_base::testlock::serial();
         let (mut menu, mut ps, store) = open_with("ass", SubtitleEffect::Sidecar);
         focus_id(&mut menu, TrackRow::Style);
-        menu.on_ok(store.view());
-        focus_id(&mut menu, TrackRow::OpenField(StyleField::Color));
-        menu.on_ok(store.view());
-        let yellow = TrackRow::Choice(StyleField::Color, SubtitleTone::Yellow.index() as usize);
-        assert!(!row_of(&menu, yellow).disabled, "no header yet: nothing is dimmed");
-        focus_id(&mut menu, yellow);
+        assert!(notes(&menu).iter().any(|n| n == msg::widgets_tracks_style_styled_note()), "no header yet: white follows");
         ps.step_readout(plx_media::player::readout::ReadoutEvent::SubtitleInk(Some(false)));
         menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, store.view());
-        assert_eq!(menu.page_path(), [TrackPage::Style, TrackPage::Picker(StyleField::Color)], "refreshed in place");
         assert!(!menu.takes_colour);
-        assert!(row_of(&menu, yellow).disabled, "the header has no white style: Yellow is dimmed");
-        assert_eq!(menu.selected_id(), Some(yellow), "on the row the viewer was on");
+        assert!(notes(&menu).iter().any(|n| n == msg::widgets_tracks_style_fixed_note()), "the header has no white style");
+        assert_eq!(menu.selected_id(), Some(TrackRow::Style), "on the row the viewer was on");
         teardown(&ps);
     }
 
-    /// **A Style page never outlives what it was built for**: a change of the
-    /// page's availability (here the renderer kind) while on a sub-page pops to the root (opener and
-    /// scroll restored); an unchanged signature leaves the page alone; on the root any change
-    /// refreshes in place.
+    /// **The Subtitles root fits the panel in every shipped language** under each renderer kind (the Style row's
+    /// note included), judged by the same gates as the rest of the menu.
     #[test]
-    fn a_rebuild_signature_mismatch_on_a_sub_page_pops_to_the_root() {
-        let _g = plx_base::testlock::serial();
-        let (mut menu, ps, store) = open_with("srt", SubtitleEffect::Sidecar);
-        focus_id(&mut menu, TrackRow::Style);
-        menu.on_ok(store.view());
-        menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, store.view());
-        assert_eq!(menu.page_path(), [TrackPage::Style], "an unchanged signature leaves the page");
-
-        // the same subtitle, now an image one: the renderer kind moved under the page
-        let mut image = stream(999, 0, "English", "eng", "");
-        image.codec = "pgs".into();
-        let store2 = store_with(vec![image]);
-        menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, store2.view());
-        assert!(menu.page_path().is_empty(), "popped to the root");
-        assert_eq!(menu.renderer, SubRenderer::Image);
-        assert_eq!(menu.selected_id(), Some(TrackRow::Style), "on the row that opened it");
-        assert_eq!(menu.menu.form().table.title(), None);
-        teardown(&ps);
-    }
-
-    /// **Only an availability change pops a sub-page.** A subs fingerprint change (a track offered
-    /// mid-play) or an enhancement-route change that leaves the renderer and the Style gate alone
-    /// refreshes the open Size picker in place: same page, same focused row, new signature stored.
-    #[test]
-    fn a_signature_change_that_keeps_the_pages_availability_refreshes_in_place() {
-        let _g = plx_base::testlock::serial();
-        let (mut menu, ps, store) = open_text();
-        focus_id(&mut menu, TrackRow::Style);
-        menu.on_ok(store.view());
-        focus_id(&mut menu, TrackRow::OpenField(StyleField::Size));
-        menu.on_ok(store.view());
-        let picker = [TrackPage::Style, TrackPage::Picker(StyleField::Size)];
-        assert_eq!(menu.page_path(), picker);
-        let focused = TrackRow::Choice(StyleField::Size, 0);
-        focus_id(&mut menu, focused);
-        let before = menu.sub_sig.clone();
-
-        // a second subtitle offered mid-play: the fingerprint moves, the renderer does not
-        let store2 = store_with(vec![stream(999, 0, "English", "eng", ""), stream(1000, 1, "French", "fra", "")]);
-        menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, store2.view());
-        assert_ne!(menu.sub_sig, before, "the new fingerprint is stored");
-        assert_eq!(menu.page_path(), picker, "the picker stays");
-        assert_eq!(menu.selected_id(), Some(focused), "on the row the viewer was on");
-        teardown(&ps);
-
-        // the enhancement's subtitle effect moves (an embedded track is now the one on screen), still no own burn
-        let (mut menu, ps, store) = open_text();
-        focus_id(&mut menu, TrackRow::Style);
-        menu.on_ok(store.view());
-        focus_id(&mut menu, TrackRow::OpenField(StyleField::Size));
-        menu.on_ok(store.view());
-        focus_id(&mut menu, focused);
-        let before = menu.sub_sig.clone();
-        teardown(&ps);
-        let (ps2, _sid) = enhancement_test_session(EnhTestFixture {
-            remux: None,
-            subtitle_effect: SubtitleEffect::Embedded,
-            ..Default::default()
-        });
-        menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps2, store.view());
-        assert_ne!(menu.sub_sig, before, "the enhancement route is part of the signature");
-        assert_eq!(menu.page_path(), picker, "the picker stays");
-        assert_eq!(menu.selected_id(), Some(focused));
-        teardown(&ps2);
-    }
-
-    /// **Every Style surface fits the panel in every shipped language**: the Subtitles root with
-    /// its Style row, the Style page under each renderer kind (Size and Position dim with their
-    /// notes), and each picker page, judged by the same gates as the rest of the menu.
-    #[test]
-    fn every_style_page_fits_the_panel_in_every_language() {
-        use plx_os::i18n::{language_on_this_thread_for_test};
+    fn the_subtitles_root_fits_the_panel_in_every_language() {
+        use plx_os::i18n::language_on_this_thread_for_test;
         let mut out = Vec::new();
         for language in plx_os::i18n::SHIPPED {
             let _g = plx_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             for codec in ["srt", "pgs", "ass"] {
-                let (mut menu, ps, store) = open_with(codec, SubtitleEffect::Sidecar);
-                let mut judge = |menu: &TrackMenuState| {
-                    out.extend(menu.menu.form().table.menu_cap_failure(&plx_base::fontcov::advances::ShippedMeasure, language.tag()));
-                    out.extend(menu.menu.form().table.app_fit_failures(plx_ui::table::MENU_MAX_W, language.tag()));
-                    out.extend(menu.menu.form().table.app_fit_failures_hugged(language.tag()));
-                };
-                judge(&menu);
-                menu.push(TrackPage::Style);
-                judge(&menu);
-                for field in StyleField::ALL {
-                    menu.push(TrackPage::Picker(field));
-                    judge(&menu);
-                    assert!(menu.pop(&ps, store.view()));
-                }
+                let (menu, ps, _store) = open_with(codec, SubtitleEffect::Sidecar);
+                out.extend(menu.menu.form().table.menu_cap_failure(&plx_base::fontcov::advances::ShippedMeasure, language.tag()));
+                out.extend(menu.menu.form().table.app_fit_failures(plx_ui::table::MENU_MAX_W, language.tag()));
+                out.extend(menu.menu.form().table.app_fit_failures_hugged(language.tag()));
                 teardown(&ps);
             }
         }
         plx_ui::table::assert_no_fit_failures(&out);
     }
 
-    /// **The locked-renderer notes wrap to two lines at the player-menu floor (three in Spanish).** A Style page is a few
-    /// short rows; without [`theme::layout::PLAYER_MENU_MIN_W`] it shrank to its labels and the
-    /// note wrapped to three lines in a sliver.
+    /// **The renderer notes wrap to at most two lines on the root (three in Spanish)**, never a sliver: the root
+    /// is at least [`theme::layout::PLAYER_MENU_MIN_W`] wide.
     #[test]
-    fn the_style_note_fits_two_lines_at_the_player_menu_floor() {
+    fn the_style_note_fits_two_lines_on_the_root() {
         use plx_os::i18n::{language_on_this_thread_for_test, Preference};
         let measure = plx_base::fontcov::advances::ShippedMeasure;
         for language in plx_os::i18n::SHIPPED {
             let _g = plx_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
-            // the picture note, the styled note (white follows the pick) and the styled-with-no-white note,
-            // each on the Style page and (the dimmed Yellow rung's reason) on the Color picker
             for (codec, white_style) in [("pgs", None), ("ass", None), ("ass", Some(false))] {
-                for picker in [false, true] {
-                    let (mut menu, ps, _store) = open_with_ink(codec, SubtitleEffect::Sidecar, white_style);
-                    menu.push(TrackPage::Style);
-                    if picker {
-                        menu.push(TrackPage::Picker(StyleField::Color));
-                    }
-                    let w = menu.menu.form().table.menu_panel_width(&measure);
-                    assert!(w >= theme::layout::PLAYER_MENU_MIN_W, "{language:?}: the page is not a sliver ({w})");
-                    menu.menu.form().table.fit_notes(w, &measure);
-                    let lines = menu.menu.form().table.sections.iter().flat_map(|s| &s.rows)
-                        .filter(|r| r.is_note()).map(|r| r.note_lines.get()).max();
-                    // the picker carries a note only when its rungs are dimmed
-                    assert_eq!(lines.is_some(), !picker || !menu.takes_colour, "{language:?} {codec} picker={picker}");
-                    let lines = lines.unwrap_or(0);
-                    // Spanish's longer wording needs ~520px for two lines; at the 440 floor it takes three
-                    // (measured), English and Belarusian take two
-                    let allowed = if language == Preference::Es { 3 } else { 2 };
-                    assert!(lines <= allowed, "{language:?} {codec} {white_style:?} picker={picker}: the note takes {lines} lines at {w}px");
-                    teardown(&ps);
-                }
+                let (menu, ps, _store) = open_with_ink(codec, SubtitleEffect::Sidecar, white_style);
+                let w = menu.menu.form().table.menu_panel_width(&measure);
+                assert!(w >= theme::layout::PLAYER_MENU_MIN_W, "{language:?}: the root is not a sliver ({w})");
+                menu.menu.form().table.fit_notes(w, &measure);
+                let lines = menu.menu.form().table.sections.iter().flat_map(|s| &s.rows)
+                    .filter(|r| r.is_note()).map(|r| r.note_lines.get()).max().unwrap_or(0);
+                let allowed = if language == Preference::Es { 3 } else { 2 };
+                assert!(lines <= allowed, "{language:?} {codec} {white_style:?}: a note takes {lines} lines at {w}px");
+                teardown(&ps);
             }
         }
-    }
-
-    /// The title band is a pointer-only stop: its key is recognised, no row owns it.
-    #[test]
-    fn the_title_key_is_the_bands_and_no_rows() {
-        let _g = plx_base::testlock::serial();
-        let (mut menu, ps, store) = open_text();
-        focus_id(&mut menu, TrackRow::Style);
-        menu.on_ok(store.view());
-        assert!(page_stack::is_title_key(page_stack::TITLE_KEY));
-        assert!(menu.keys().iter().all(|k| !page_stack::is_title_key(*k)));
-        teardown(&ps);
-    }
-
-    /// The replay canon carries the tab, the page path, each opener and the selected key: two
-    /// states that differ in any of them hash apart.
-    #[test]
-    fn the_canon_tells_pages_openers_and_selections_apart() {
-        let _g = plx_base::testlock::serial();
-        let hash = |menu: &TrackMenuState| {
-            let mut c = Canon::new();
-            menu.canon(&mut c);
-            c.finish()
-        };
-        let (mut menu, ps, store) = open_text();
-        focus_id(&mut menu, TrackRow::Style);
-        let root = hash(&menu);
-        menu.on_ok(store.view());
-        let style = hash(&menu);
-        focus_id(&mut menu, TrackRow::OpenField(StyleField::Color));
-        let style_color = hash(&menu);
-        menu.on_ok(store.view());
-        let picker = hash(&menu);
-        let all = [root, style, style_color, picker];
-        for (i, a) in all.iter().enumerate() {
-            for b in &all[i + 1..] {
-                assert_ne!(a, b);
-            }
-        }
-        menu.on_left(&ps, store.view());
-        assert_eq!(hash(&menu), style_color, "a pop returns to the recorded state");
-        teardown(&ps);
     }
 }
 
@@ -6148,6 +5596,40 @@ mod language_page_tests {
     fn row_of(menu: &TrackMenuState, id: TrackRow) -> &Row {
         let i = menu.menu.form().index_of(&id).unwrap_or_else(|| panic!("{id:?} is not on this page"));
         menu.menu.form().table.sections.iter().flat_map(|s| &s.rows).nth(i).unwrap()
+    }
+
+    /// A pop reinstates the scroll the root was left at, not the top: forty English tracks push the
+    /// Other languages row below the fold.
+    #[test]
+    fn pop_restores_the_scroll_the_root_was_left_at() {
+        let _g = plx_base::testlock::serial();
+        let mut subs: Vec<_> = (0..40).map(|i| stream(999 + i, i, "English", "eng", &format!("Track {i}"))).collect();
+        subs.push(stream(2000, 40, "French", "fra", ""));
+        let (mut menu, ps, store) = open(subs);
+        focus_id(&mut menu, TrackRow::OpenOther);
+        for _ in 0..240 {
+            menu.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, store.view());
+        }
+        let left_at = menu.menu.form().table.scroll_pos();
+        assert!(left_at > 0.0, "the premise: 40 tracks push Other languages below the fold ({left_at})");
+        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+        assert!(menu.menu.form().table.scroll_pos() < left_at, "a page starts at its top");
+        assert!(menu.pop(&ps, store.view()));
+        assert_eq!(menu.menu.form().table.scroll_pos(), left_at);
+        assert_eq!(menu.selected_id(), Some(TrackRow::OpenOther));
+        teardown(&ps);
+    }
+
+    /// The title band is a pointer-only stop: its key is recognised, no row of a pushed page owns it.
+    #[test]
+    fn the_title_key_is_the_bands_and_no_rows() {
+        let _g = plx_base::testlock::serial();
+        let (mut menu, ps, store) = open(subs());
+        focus_id(&mut menu, TrackRow::OpenOther);
+        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+        assert!(plx_ui::page_stack::is_title_key(plx_ui::page_stack::TITLE_KEY));
+        assert!(menu.keys().iter().all(|k| !plx_ui::page_stack::is_title_key(*k)));
+        teardown(&ps);
     }
 
     /// OK on the root's Other languages row opens the page A-Z (a single-track language is a pick
@@ -6659,8 +6141,17 @@ mod motion_tests {
         menu.menu.panel_rect(&ShippedMeasure)
     }
 
-    fn push_style(menu: &mut TrackMenuState, store: &plx_data::stores::metadata::MetadataStore) {
-        let i = menu.menu.form().index_of(&TrackRow::Style).expect("Style row");
+    /// Push the Other languages page (the fixture's French and German are not the viewer's).
+    fn push_other(menu: &mut TrackMenuState, store: &plx_data::stores::metadata::MetadataStore) {
+        let i = menu.menu.form().index_of(&TrackRow::OpenOther).expect("Other languages row");
+        menu.focus_row(i as c_int);
+        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+    }
+
+    /// On the Other languages page: the drill-in of a multi-track language (French), one page deeper.
+    fn push_language(menu: &mut TrackMenuState, store: &plx_data::stores::metadata::MetadataStore) {
+        let row = menu.ids().into_iter().find(|id| matches!(id, TrackRow::OpenLang(_))).expect("a language drill-in");
+        let i = menu.menu.form().index_of(&row).expect("its row");
         menu.focus_row(i as c_int);
         assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
     }
@@ -6671,12 +6162,12 @@ mod motion_tests {
         let _g = plx_base::testlock::serial();
         let (mut menu, ps, store) = open();
         let root = natural(&menu);
-        push_style(&mut menu, &store);
+        push_other(&mut menu, &store);
         assert!(menu.menu.pointer_held(), "the page slide is running the moment the page is pushed");
         assert!(frame(&mut menu, &ps, &store), "a running transition keeps the present gate awake");
         assert!(menu.menu.motion().sliding());
         assert_ne!(shown(&menu), natural(&menu), "the card is between the two layouts");
-        assert_ne!(natural(&menu), root, "the Style page has its own layout");
+        assert_ne!(natural(&menu), root, "the Other languages page has its own layout");
 
         let mut frames_moving = 1;
         while frame(&mut menu, &ps, &store) {
@@ -6704,7 +6195,7 @@ mod motion_tests {
         let root = natural(&menu);
         let root_shown = shown(&menu);
         assert_eq!(root_shown, root);
-        push_style(&mut menu, &store);
+        push_other(&mut menu, &store);
         run(&mut menu, &ps, &store, 11);
         let mid = shown(&menu);
         assert_ne!(mid, root, "mid-slide the card is not at the root layout");
@@ -6732,7 +6223,7 @@ mod motion_tests {
         assert_eq!(shown(&menu), root, "settles on the root layout");
         assert!(!menu.menu.pointer_held());
         assert!(menu.menu.depth() == 0);
-        assert_eq!(menu.selected_id(), Some(TrackRow::Style), "the opener is focused again");
+        assert_eq!(menu.selected_id(), Some(TrackRow::OpenOther), "the opener is focused again");
         teardown(&ps);
     }
 
@@ -6749,7 +6240,7 @@ mod motion_tests {
             assert!(loudest.min(live) <= plx_ui::panel_motion::GATE + 1e-4, "{what}: leaving {leaving:?} and live {live} overlap");
             assert_eq!(menu.menu.motion().leaving_pills(), 0, "{what}: a leaving page draws a focus pill");
         };
-        push_style(&mut menu, &store);
+        push_other(&mut menu, &store);
         let mut saw_leaving_only = false;
         let mut saw_live_only = false;
         for i in 0..90 {
@@ -6768,7 +6259,7 @@ mod motion_tests {
         }
         // interrupted at every depth of a push
         for stop in [1, 3, 6, 9, 12, 20] {
-            push_style(&mut menu, &store);
+            push_other(&mut menu, &store);
             run(&mut menu, &ps, &store, stop);
             check(&menu, &format!("before the interrupt at {stop}"));
             assert!(menu.pop(&ps, store.view()));
@@ -6787,14 +6278,12 @@ mod motion_tests {
     fn a_push_during_a_push_steps_no_layer() {
         let _g = plx_base::testlock::serial();
         let (mut menu, ps, store) = open();
-        push_style(&mut menu, &store);
+        push_other(&mut menu, &store);
         run(&mut menu, &ps, &store, 12);
         let (old_leaving, live) = menu.menu.motion().alphas();
         let dx = menu.menu.motion().live_dx();
         assert!(live > 0.0 && live < 1.0, "mid-fade: {live}");
-        let i = menu.menu.form().index_of(&TrackRow::OpenField(StyleField::Size)).expect("Size row");
-        menu.focus_row(i as c_int);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+        push_language(&mut menu, &store);
         let (leaving, new_live) = menu.menu.motion().alphas();
         assert_eq!(new_live, 0.0, "the new page arrives from transparent");
         assert_eq!(leaving.last().copied(), Some(live), "the page that was arriving leaves from its own alpha");
@@ -6817,17 +6306,15 @@ mod motion_tests {
         let (mut menu, ps, store) = open();
         let root = natural(&menu);
         for _ in 0..4 {
-            push_style(&mut menu, &store);
+            push_other(&mut menu, &store);
             frame(&mut menu, &ps, &store);
             assert!(menu.pop(&ps, store.view()));
             frame(&mut menu, &ps, &store);
         }
         // and a push that goes deeper while the first is still sliding
-        push_style(&mut menu, &store);
+        push_other(&mut menu, &store);
         run(&mut menu, &ps, &store, 2);
-        let i = menu.menu.form().index_of(&TrackRow::OpenField(StyleField::Size)).expect("Size row");
-        menu.focus_row(i as c_int);
-        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+        push_language(&mut menu, &store);
         assert_eq!(menu.menu.depth(), 2);
         run(&mut menu, &ps, &store, 240);
         assert!(!menu.menu.pointer_held());
@@ -6878,7 +6365,7 @@ mod motion_tests {
         run(&mut menu, &ps, &store, 3);
         assert_eq!(menu.menu.form().table.layout_rev(), rev, "update/draw/place do not touch the table's layout");
         assert_eq!(natural(&menu), a);
-        push_style(&mut menu, &store);
+        push_other(&mut menu, &store);
         assert_ne!(menu.menu.form().table.layout_rev(), rev, "a page change moves the revision");
         teardown(&ps);
     }
@@ -7210,15 +6697,9 @@ mod classic_placement_tests {
         let store = item(audio);
         let mut out = Vec::new();
         for (tab, name) in [(0, "audio root"), (1, "subtitles root")] {
-            let mut menu = TrackMenuState::new(&ps, store.view(), tab, vec!["eng".into()]);
+            let menu = TrackMenuState::new(&ps, store.view(), tab, vec!["eng".into()]);
             let r = menu.menu.panel_rect(&ShippedMeasure);
             out.push((format!("{name} ({audio} dubs)"), [r.x + r.w, r.y + r.h, r.w, r.h]));
-            if let Some(i) = menu.menu.form().index_of(&TrackRow::Style) {
-                menu.focus_row(i as c_int);
-                assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
-                let r = menu.menu.panel_rect(&ShippedMeasure);
-                out.push((format!("style page ({audio} dubs)"), [r.x + r.w, r.y + r.h, r.w, r.h]));
-            }
         }
         plx_plex::plex::reset_servers_for_test();
         out
@@ -7234,7 +6715,6 @@ mod classic_placement_tests {
             [
                 ("audio root (3 dubs)", [1824.0, 764.0, 468.0, 356.0]),
                 ("subtitles root (3 dubs)", [1824.0, 764.0, 447.0, 488.0]),
-                ("style page (3 dubs)", [1824.0, 764.0, 440.0, 296.0]),
             ],
         );
     }
@@ -7265,8 +6745,7 @@ mod classic_placement_tests {
     fn menu_at(anchor: Rect, tab: c_int) -> (TrackMenuState, plx_data::stores::metadata::MetadataStore) {
         let ps = plx_media::route::PlaybackSession::IDLE;
         let store = item(3);
-        let st = TrackMenuState::new_with_preferences(&ps, store.view(), tab, vec!["eng".into()], false,
-            plx_plex::plex::session::SubtitleSize::Medium, plx_plex::plex::session::SubtitlePosition::Low, anchor);
+        let st = TrackMenuState::new_with_anchor(&ps, store.view(), tab, vec!["eng".into()], false, anchor);
         (st, store)
     }
 
@@ -7302,7 +6781,7 @@ mod classic_placement_tests {
         let first = menu.menu.panel_rect(&ShippedMeasure);
         let side = menu.menu.side().expect("a video card has a side");
         assert_eq!(side, plx_ui::popover::Side::Below, "the opener is high: the panel hangs under it");
-        let i = menu.menu.form().index_of(&TrackRow::Style).expect("Style row");
+        let i = menu.menu.form().index_of(&TrackRow::OpenOther).expect("Other languages row");
         menu.focus_row(i as c_int);
         assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
         let pushed = menu.menu.panel_rect(&ShippedMeasure);
@@ -7324,7 +6803,7 @@ mod classic_placement_tests {
         for tab in [0, 1] {
             let mut menu = TrackMenuState::new_with(&ps, store.view(), tab, vec!["eng".into()], true);
             tallest = tallest.max(menu.menu.form().table.measured_height());
-            if let Some(i) = menu.menu.form().index_of(&TrackRow::Style) {
+            if let Some(i) = menu.menu.form().index_of(&TrackRow::OpenOther) {
                 menu.focus_row(i as c_int);
                 assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
                 tallest = tallest.max(menu.menu.form().table.measured_height());
@@ -7337,22 +6816,6 @@ mod classic_placement_tests {
     }
 
     /// The overscan audit's rect is the placer's, and sits inside SAFE.
-    #[test]
-    fn captured_preference_tracks_keep_the_opening_size_and_position() {
-        use plx_plex::plex::session::{SubtitleSize, SubtitlePosition};
-        let _serial = plx_base::testlock::serial();
-        let ps = plx_media::route::PlaybackSession::IDLE;
-        let meta = plx_data::stores::metadata::MetadataStore::default();
-        let mut a = TrackMenuState::new_with_preferences(&ps, meta.view(), 0, Vec::new(), false,
-            SubtitleSize::Large, SubtitlePosition::Low, crate::player_hud::classic::ctrl_row_hit_rect());
-        let b = TrackMenuState::new_with_preferences(&ps, meta.view(), 0, Vec::new(), false,
-            SubtitleSize::Small, SubtitlePosition::Low, crate::player_hud::classic::ctrl_row_hit_rect());
-        a.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, meta.view());
-        assert_eq!(a.size, SubtitleSize::Large);
-        assert_eq!(b.size, SubtitleSize::Small);
-        assert_eq!(a.position, SubtitlePosition::Low);
-    }
-
     #[test]
     fn the_overscan_rect_comes_from_the_placer() {
         let mut out = Vec::new();
